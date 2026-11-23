@@ -13,6 +13,9 @@ pub struct Config {
     pub reasoning: String,
     /// on | off | auto
     pub color: String,
+    /// name of the last model launched (menu preselects it)
+    #[serde(default)]
+    pub last_model: String,
 }
 
 impl Default for Config {
@@ -24,6 +27,7 @@ impl Default for Config {
             temp: 0.7,
             reasoning: "auto".into(),
             color: "on".into(),
+            last_model: String::new(),
         }
     }
 }
