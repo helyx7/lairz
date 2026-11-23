@@ -336,39 +336,46 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
     let mut lines: Vec<Line> = Vec::new();
     if !has_turns {
         lines.push(Line::from(""));
-        // flower (reduced) top-left
+        // flower (left) and ZOKO57 block logo (right) side by side, top-left
         let flower: Vec<&str> = CHATLOGO.lines().collect();
         let ft = flower.len();
-        for (i, row) in flower.iter().enumerate() {
-            lines.push(Line::from(Span::styled(
-                format!("  {row}"),
-                Style::default().fg(logo_color(i, ft)).add_modifier(Modifier::BOLD),
-            )));
-        }
-        // little gap, then the ZOKO57 block logo, indented center-right
-        lines.push(Line::from(""));
-        let indent = "        ";
+        let fw = flower.iter().map(|s| s.chars().count()).max().unwrap_or(0);
+
+        let mut block: Vec<(String, Color)> = Vec::new();
         let bt = LOGO.len();
         for (i, row) in LOGO.iter().enumerate() {
-            lines.push(Line::from(Span::styled(
-                format!("{indent}{row}"),
-                Style::default().fg(logo_color(i, bt + 1)).add_modifier(Modifier::BOLD),
-            )));
+            block.push((row.to_string(), logo_color(i, bt + 1)));
         }
         let shadow: String = LOGO[LOGO.len() - 1]
             .chars()
             .map(|c| if c == '█' { '▀' } else { ' ' })
             .collect();
-        lines.push(Line::from(Span::styled(
-            format!("{indent}{shadow}"),
-            Style::default().fg(Color::Rgb(84, 10, 10)),
-        )));
-        // little gap, model name centered under the block
+        block.push((shadow, Color::Rgb(84, 10, 10)));
+
+        let gap = "   ";
+        let rows = ft.max(block.len());
+        for r in 0..rows {
+            let (ftxt, fcol) = if r < ft {
+                (format!("{:<w$}", flower[r], w = fw), logo_color(r, ft))
+            } else {
+                (" ".repeat(fw), FG)
+            };
+            let (btxt, bcol) = if r < block.len() {
+                (block[r].0.clone(), block[r].1)
+            } else {
+                (String::new(), FG)
+            };
+            lines.push(Line::from(vec![
+                Span::styled(format!("  {ftxt}"), Style::default().fg(fcol).add_modifier(Modifier::BOLD)),
+                Span::styled(gap.to_string(), Style::default()),
+                Span::styled(btxt, Style::default().fg(bcol).add_modifier(Modifier::BOLD)),
+            ]));
+        }
+        // model name under the block (right side), small gap
+        let name_indent = 2 + fw + gap.len();
         lines.push(Line::from(""));
-        let bw = LOGO.iter().map(|s| s.chars().count()).max().unwrap_or(0);
-        let name_pad = indent.len() + bw.saturating_sub(m.label.chars().count()) / 2;
         lines.push(Line::from(Span::styled(
-            format!("{}{}", " ".repeat(name_pad), m.label),
+            format!("{}{}", " ".repeat(name_indent), m.label),
             Style::default().fg(RED_DIM),
         )));
     } else {
