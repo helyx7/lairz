@@ -1,5 +1,4 @@
 use crate::app::{App, Screen};
-use crate::model::Backend;
 use ratatui::prelude::*;
 use ratatui::widgets::{Block, Borders, Paragraph};
 
@@ -67,13 +66,29 @@ fn draw_menu(f: &mut Frame, area: Rect, app: &App) {
     lines.push(Line::from(""));
     for (i, m) in app.models.iter().enumerate() {
         let sel = app.menu_idx == i;
+        let running = app.running.get(i).copied().unwrap_or(false);
+        let (dot, dot_col) = if running {
+            ("●", Color::Green)
+        } else {
+            ("○", DIM)
+        };
+        let size = app
+            .sizes
+            .get(i)
+            .map(|(s, _)| s.clone())
+            .unwrap_or_else(|| m.size.clone());
         let mut spans = vec![
             marker(sel),
+            Span::styled(format!("{dot} "), Style::default().fg(dot_col)),
             Span::styled(
-                format!("{:<30}", m.label),
+                format!("{:<28}", m.label),
                 row_style(sel).add_modifier(Modifier::BOLD),
             ),
-            Span::styled(format!("{:<14}", m.size), Style::default().fg(DIM)),
+            Span::styled(format!("{:<10}", size), Style::default().fg(DIM)),
+            Span::styled(
+                format!(":{:<5}", m.port),
+                Style::default().fg(if running { Color::Green } else { DIM }),
+            ),
             Span::styled(format!("[{}]", m.backend.tag()), Style::default().fg(RED_DIM)),
         ];
         if sel {
@@ -84,7 +99,7 @@ fn draw_menu(f: &mut Frame, area: Rect, app: &App) {
         lines.push(Line::from(spans));
         if let Some(note) = &m.note {
             lines.push(Line::from(Span::styled(
-                format!("      ⚠ {note}"),
+                format!("        ⚠ {note}"),
                 Style::default().fg(Color::Yellow),
             )));
         }
@@ -200,16 +215,20 @@ fn draw_stats(f: &mut Frame, area: Rect, app: &App) {
 
 fn draw_help(f: &mut Frame, area: Rect, app: &App) {
     let txt = match app.screen {
-        Screen::Menu => " ↑/↓ move   ⏎ select   s settings   t stats   q quit",
-        Screen::Settings => " ↑/↓ field   ◂/▸ change   esc back   q quit",
+        Screen::Menu => " ↑↓ move  ⏎ chat  x start/stop  R restart  s settings  t stats  q quit",
+        Screen::Settings => " ↑↓ field   ◂▸ change   esc back   q quit",
         Screen::Stats => " r refresh   esc back   q quit",
     };
+    let mut spans = vec![Span::styled(txt, Style::default().fg(DIM).bg(INK))];
+    if !app.status.is_empty() {
+        spans.push(Span::styled(
+            format!("   {}", app.status),
+            Style::default().fg(Color::Green).bg(INK),
+        ));
+    }
     f.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            txt,
-            Style::default().fg(DIM).bg(INK),
-        )))
-        .block(Block::default().borders(Borders::TOP).border_style(Style::default().fg(RED_DIM))),
+        Paragraph::new(Line::from(spans))
+            .block(Block::default().borders(Borders::TOP).border_style(Style::default().fg(RED_DIM))),
         area,
     );
 }

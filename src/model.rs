@@ -23,6 +23,8 @@ pub struct Model {
     pub mmproj: Option<String>,
     pub port: u16,
     pub threads: u32,
+    /// systemd --user unit that serves this model, if any
+    pub unit: Option<String>,
     /// extra note shown in the menu, e.g. a feasibility warning
     pub note: Option<String>,
 }
@@ -45,6 +47,7 @@ pub fn registry() -> Vec<Model> {
             )),
             port: 8081,
             threads: 16,
+            unit: Some("llama-server-35b.service".into()),
             note: None,
         },
         Model {
@@ -60,6 +63,7 @@ pub fn registry() -> Vec<Model> {
             )),
             port: 8080,
             threads: 8,
+            unit: Some("llama-server.service".into()),
             note: None,
         },
         Model {
@@ -71,6 +75,7 @@ pub fn registry() -> Vec<Model> {
             mmproj: None,
             port: 8090,
             threads: 16,
+            unit: None,
             note: Some("custom arch inkling2_loop; needs vendor code, may not load".into()),
         },
     ]
