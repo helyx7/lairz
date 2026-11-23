@@ -311,7 +311,7 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
         .constraints([
             Constraint::Length(1),
             Constraint::Min(0),
-            Constraint::Length(2),
+            Constraint::Length(3),
         ])
         .split(area);
 
@@ -336,18 +336,39 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
     let mut lines: Vec<Line> = Vec::new();
     if !has_turns {
         lines.push(Line::from(""));
-        let logo: Vec<&str> = CHATLOGO.lines().collect();
-        let total = logo.len();
-        for (i, row) in logo.iter().enumerate() {
+        // flower (reduced) top-left
+        let flower: Vec<&str> = CHATLOGO.lines().collect();
+        let ft = flower.len();
+        for (i, row) in flower.iter().enumerate() {
             lines.push(Line::from(Span::styled(
                 format!("  {row}"),
-                Style::default().fg(logo_color(i, total)).add_modifier(Modifier::BOLD),
+                Style::default().fg(logo_color(i, ft)).add_modifier(Modifier::BOLD),
             )));
         }
-        let lw = logo.iter().map(|s| s.chars().count()).max().unwrap_or(0);
-        let pad = lw.saturating_sub(m.label.chars().count());
+        // little gap, then the ZOKO57 block logo, indented center-right
+        lines.push(Line::from(""));
+        let indent = "        ";
+        let bt = LOGO.len();
+        for (i, row) in LOGO.iter().enumerate() {
+            lines.push(Line::from(Span::styled(
+                format!("{indent}{row}"),
+                Style::default().fg(logo_color(i, bt + 1)).add_modifier(Modifier::BOLD),
+            )));
+        }
+        let shadow: String = LOGO[LOGO.len() - 1]
+            .chars()
+            .map(|c| if c == '█' { '▀' } else { ' ' })
+            .collect();
         lines.push(Line::from(Span::styled(
-            format!("  {}{}", " ".repeat(pad), m.label),
+            format!("{indent}{shadow}"),
+            Style::default().fg(Color::Rgb(84, 10, 10)),
+        )));
+        // little gap, model name centered under the block
+        lines.push(Line::from(""));
+        let bw = LOGO.iter().map(|s| s.chars().count()).max().unwrap_or(0);
+        let name_pad = indent.len() + bw.saturating_sub(m.label.chars().count()) / 2;
+        lines.push(Line::from(Span::styled(
+            format!("{}{}", " ".repeat(name_pad), m.label),
             Style::default().fg(RED_DIM),
         )));
     } else {
@@ -389,19 +410,14 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
     }
     f.render_widget(Paragraph::new(lines), pad(body));
 
-    // input bar: prompt on the left, command placeholder on the right (fine line above)
-    let bar_w = chunks[2].width as usize;
+    // input: a complete box; empty shows a rotating dim-red placeholder
     let input_line = if app.streaming {
         Line::from(Span::styled(" … generating (Ctrl-C to quit)", Style::default().fg(DIM)))
     } else if app.input.is_empty() {
-        let hint = "/help  /model  /effort  /clear  /skills  /exit";
-        let left = " ❯ ";
-        let pad = bar_w.saturating_sub(left.chars().count() + hint.chars().count() + 1);
+        let ph = crate::app::PLACEHOLDERS[app.ph_idx % crate::app::PLACEHOLDERS.len()];
         Line::from(vec![
-            Span::styled(left, Style::default().fg(RED).add_modifier(Modifier::BOLD)),
-            Span::styled(" ".repeat(pad), Style::default()),
-            Span::styled(hint, Style::default().fg(DIM)),
-            Span::styled(" ", Style::default()),
+            Span::styled(" ❯ ", Style::default().fg(RED).add_modifier(Modifier::BOLD)),
+            Span::styled(ph.to_string(), Style::default().fg(RED_DIM).add_modifier(Modifier::ITALIC)),
         ])
     } else {
         Line::from(vec![
@@ -413,7 +429,7 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(
         Paragraph::new(input_line).block(
             Block::default()
-                .borders(Borders::TOP)
+                .borders(Borders::ALL)
                 .border_style(Style::default().fg(RED_DIM)),
         ),
         chunks[2],
