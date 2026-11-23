@@ -1,16 +1,25 @@
-# Zoko57
+<h1 align="center">Zoko57</h1>
 
-```
+<pre align="center">
 ███████  ██████  ██  ██  ██████  ███████ ███████
     ██   ██    ██ ██ ██  ██    ██ ██          ██
    ██    ██    ██ ████   ██    ██ ███████    ██
   ██     ██    ██ ██ ██  ██    ██      ██   ██
 ███████  ██████  ██  ██  ██████  ███████   ██
-```
+▀▀▀▀▀▀▀  ▀▀▀▀▀▀  ▀▀  ▀▀  ▀▀▀▀▀▀  ▀▀▀▀▀▀▀   ▀▀
+</pre>
 
-Personal local-AI model manager. Fast Rust TUI (ratatui). Private.
+<p align="center">
+  <img alt="version" src="https://img.shields.io/badge/version-0.2.0-ee2c2c">
+  <img alt="rust" src="https://img.shields.io/badge/rust-1.100-ee2c2c?logo=rust&logoColor=white">
+  <img alt="tui" src="https://img.shields.io/badge/TUI-ratatui-8c1818">
+  <img alt="platform" src="https://img.shields.io/badge/platform-Linux-111111?logo=linux&logoColor=white">
+  <img alt="license" src="https://img.shields.io/badge/private-%E2%97%8F-111111">
+</p>
 
-Launch with `z0k0` (or `zoko`): a full-screen menu to chat with local models, tune settings, and watch live stats. Red/black theme.
+Personal local-AI model manager. Fast Rust TUI (ratatui). 3D red logo, no background. Private.
+
+Launch with `z0k0` (or `zoko`): a full-screen menu to chat with local models, tune settings, and watch live stats.
 
 ## Features
 
@@ -33,6 +42,15 @@ install -m 755 target/release/zoko ~/.local/bin/zoko
 ```
 
 A `z0k0` shell function (in `~/.config/zsh/aliases.zsh`) ensures the llama.cpp servers are up, then launches the TUI.
+
+## Update
+
+```sh
+zoko update      # git pull + cargo build --release + reinstall, prints new version
+zoko version     # show installed version
+```
+
+The installed version advances with each update; the running version shows in the TUI subtitle.
 
 ## Models
 
