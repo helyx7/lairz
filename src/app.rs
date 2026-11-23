@@ -63,8 +63,23 @@ impl App {
             sizes,
             running,
         };
+        // preselect the last-used model
+        if !app.cfg.last_model.is_empty() {
+            if let Some(i) = app.models.iter().position(|m| m.name == app.cfg.last_model) {
+                app.menu_idx = i;
+            }
+        }
         app.refresh_running();
         app
+    }
+
+    /// Launch a model by index (used by ⏎ and number keys).
+    pub fn launch_model(&mut self, idx: usize) {
+        if idx < self.models.len() {
+            self.cfg.last_model = self.models[idx].name.clone();
+            self.cfg.save();
+            self.launch = Some(idx);
+        }
     }
 
     /// Cheap probe (one pgrep): which models have a live server, matched by port.
@@ -117,7 +132,7 @@ impl App {
     pub fn menu_activate(&mut self) {
         let m = self.models.len();
         if self.menu_idx < m {
-            self.launch = Some(self.menu_idx);
+            self.launch_model(self.menu_idx);
         } else if self.menu_idx == m {
             self.screen = Screen::Settings;
             self.settings_idx = 0;

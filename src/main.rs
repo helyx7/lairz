@@ -181,6 +181,13 @@ fn handle_key(app: &mut App, code: KeyCode) {
                 app.server_action(if running { "stop" } else { "start" });
             }
             KeyCode::Char('R') => app.server_action("restart"),
+            KeyCode::Char(c @ '1'..='9') => {
+                let idx = (c as u8 - b'1') as usize;
+                if idx < app.models.len() {
+                    app.menu_idx = idx;
+                    app.launch_model(idx);
+                }
+            }
             _ => {}
         },
         Screen::Settings => match code {

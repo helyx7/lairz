@@ -109,6 +109,7 @@ fn draw_menu(f: &mut Frame, area: Rect, app: &App) {
             .unwrap_or_else(|| m.size.clone());
         lines.push(Line::from(vec![
             marker(sel),
+            Span::styled(format!("{} ", i + 1), Style::default().fg(RED_DIM)),
             Span::styled(format!("{dot} "), Style::default().fg(dcol)),
             Span::styled(format!("{:<28}", m.label), row_style(sel)),
             Span::styled(format!("{:<10}", size), Style::default().fg(DIM)),
