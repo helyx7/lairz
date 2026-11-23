@@ -36,11 +36,76 @@ fn teardown(term: &mut Term) -> io::Result<()> {
 }
 
 fn main() -> io::Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(cmd) = args.get(1) {
+        match cmd.as_str() {
+            "update" => return cmd_update(),
+            "-v" | "--version" | "version" => {
+                println!("zoko {}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
+            "-h" | "--help" | "help" => {
+                println!("zoko {}  —  local AI model manager", env!("CARGO_PKG_VERSION"));
+                println!("usage: zoko [update|version|help]   (no args: launch the TUI)");
+                return Ok(());
+            }
+            _ => {}
+        }
+    }
     let mut term = setup()?;
     let mut app = App::new();
     let res = run(&mut term, &mut app);
     teardown(&mut term)?;
     res
+}
+
+/// `zoko update`: pull latest source, rebuild release, reinstall the binary.
+fn cmd_update() -> io::Result<()> {
+    use std::process::Command;
+    let home = dirs::home_dir().ok_or_else(|| io::Error::other("no home dir"))?;
+    let repo = home.join("tools/zoko57");
+    let dest = home.join(".local/bin/zoko");
+
+    let old = env!("CARGO_PKG_VERSION");
+    println!("\x1b[1;31mzoko update\x1b[0m  (current v{old})");
+
+    let step = |label: &str, c: &mut Command| -> io::Result<()> {
+        println!("\x1b[2m▶ {label}\x1b[0m");
+        let st = c.status()?;
+        if !st.success() {
+            return Err(io::Error::other(format!("{label} failed")));
+        }
+        Ok(())
+    };
+
+    step(
+        "git pull",
+        Command::new("git").args(["-C", repo.to_str().unwrap(), "pull", "--ff-only"]),
+    )?;
+    step(
+        "cargo build --release",
+        Command::new("cargo")
+            .args(["build", "--release"])
+            .current_dir(&repo),
+    )?;
+    step(
+        "install",
+        Command::new("install").args([
+            "-m",
+            "755",
+            repo.join("target/release/zoko").to_str().unwrap(),
+            dest.to_str().unwrap(),
+        ]),
+    )?;
+
+    // report the freshly installed version
+    let out = Command::new(&dest).arg("--version").output();
+    let new = out
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_else(|| "?".into());
+    println!("\x1b[1;32m✓ updated → {new}\x1b[0m");
+    Ok(())
 }
 
 fn run(term: &mut Term, app: &mut App) -> io::Result<()> {
