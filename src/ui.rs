@@ -311,7 +311,7 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
         .constraints([
             Constraint::Length(1),
             Constraint::Min(0),
-            Constraint::Length(1),
+            Constraint::Length(2),
         ])
         .split(area);
 
@@ -349,11 +349,6 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
         lines.push(Line::from(Span::styled(
             format!("  {}{}", " ".repeat(pad), m.label),
             Style::default().fg(RED_DIM),
-        )));
-        lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
-            "  /help  /model  /effort  /clear  /skills  /exit",
-            Style::default().fg(DIM),
         )));
     } else {
         for msg in &app.msgs {
@@ -394,9 +389,20 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
     }
     f.render_widget(Paragraph::new(lines), pad(body));
 
-    // input
+    // input bar: prompt on the left, command placeholder on the right (fine line above)
+    let bar_w = chunks[2].width as usize;
     let input_line = if app.streaming {
         Line::from(Span::styled(" … generating (Ctrl-C to quit)", Style::default().fg(DIM)))
+    } else if app.input.is_empty() {
+        let hint = "/help  /model  /effort  /clear  /skills  /exit";
+        let left = " ❯ ";
+        let pad = bar_w.saturating_sub(left.chars().count() + hint.chars().count() + 1);
+        Line::from(vec![
+            Span::styled(left, Style::default().fg(RED).add_modifier(Modifier::BOLD)),
+            Span::styled(" ".repeat(pad), Style::default()),
+            Span::styled(hint, Style::default().fg(DIM)),
+            Span::styled(" ", Style::default()),
+        ])
     } else {
         Line::from(vec![
             Span::styled(" ❯ ", Style::default().fg(RED).add_modifier(Modifier::BOLD)),
