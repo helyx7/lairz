@@ -17,7 +17,7 @@ const DIM: Color = Color::DarkGray;
 
 const RAMP: [Color; 5] = [L0, L1, L2, L3, L4];
 
-const LOGO: &[&str] = &[
+pub const LOGO: &[&str] = &[
     "████  ████  █ █  ████     ████  ████",
     "  ██  █  █  ██   █  █     ██      ██",
     " ██   █  █  █ █  █  █       ██   ██ ",

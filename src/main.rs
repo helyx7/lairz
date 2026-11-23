@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 mod app;
 mod backend;
+mod chat;
 mod config;
 mod model;
 mod stats;
@@ -209,54 +210,40 @@ fn handle_key(app: &mut App, code: KeyCode) {
 /// Leave the alternate screen, run the chat backend with inherited stdio,
 /// wait for it, then re-enter the TUI.
 fn run_backend(term: &mut Term, app: &mut App, idx: usize) -> io::Result<()> {
+    use crate::model::Backend;
     let m = app.models[idx].clone();
-    let cmd = backend::chat_command(&m, &app.cfg);
-
-    // Free VRAM: if this model's own server is running, stop it for the chat
-    // then restart it afterwards (8 GB GPU can't hold model twice).
-    let mut paused_unit: Option<String> = None;
-    if app.running.get(idx).copied().unwrap_or(false) {
-        if let Some(u) = &m.unit {
-            stats::unit_ctl("stop", u);
-            paused_unit = Some(u.clone());
-        }
-    }
 
     teardown(term)?;
     {
-        let mut out = io::stdout();
-        if paused_unit.is_some() {
-            println!("\n\x1b[2m  stopped {}'s server to free VRAM; will restart on return\x1b[0m", m.label);
-        }
-        match cmd {
-            Ok(mut c) => {
-                println!("\n\x1b[1;32m▶ launching {}\x1b[0m  [{}]", m.label, m.backend.tag());
-                println!("\x1b[2m  ctx={} threads={} effort={} temp={}\x1b[0m",
-                    app.cfg.ctx, m.threads, app.cfg.effort, app.cfg.temp);
-                println!("\x1b[2m  first load is slow; /exit or Ctrl+C returns to Zoko57\x1b[0m\n");
-                let _ = out.flush();
-                match c.status() {
-                    Ok(_) => {}
+        match m.backend {
+            Backend::LlamaCpp => {
+                // reuse the model's server; start it if down (no double VRAM load)
+                if let Some(u) = &m.unit {
+                    if !app.running.get(idx).copied().unwrap_or(false) {
+                        println!("\n\x1b[2m  starting {} server…\x1b[0m", m.label);
+                        stats::unit_ctl("start", u);
+                    }
+                }
+                let _ = chat::run_http(&m, &app.cfg);
+            }
+            Backend::Transformers => {
+                chat::header(&m, &app.cfg);
+                match backend::chat_command(&m, &app.cfg) {
+                    Ok(mut c) => {
+                        let _ = c.status();
+                    }
                     Err(e) => {
-                        eprintln!("\x1b[1;31mbackend failed to start: {e}\x1b[0m");
+                        eprintln!("\n\x1b[1;31m✗ cannot launch {}: {e}\x1b[0m", m.label);
                     }
                 }
             }
-            Err(e) => {
-                eprintln!("\n\x1b[1;31m✗ cannot launch {}: {e}\x1b[0m", m.label);
-            }
         }
         print!("\n\x1b[2mpress enter to return…\x1b[0m");
-        let _ = out.flush();
+        let _ = io::stdout().flush();
         let mut buf = String::new();
         let _ = io::stdin().read_line(&mut buf);
     }
-    // restart the server we paused
-    if let Some(u) = paused_unit {
-        stats::unit_ctl("start", &u);
-    }
     app.refresh_running();
-    // restore TUI
     *term = setup()?;
     term.clear()?;
     Ok(())
