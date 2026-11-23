@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::process::Command;
 
 pub struct Gpu {
@@ -22,11 +23,11 @@ pub fn gpus() -> Vec<Gpu> {
             let f: Vec<&str> = line.split(',').map(|x| x.trim()).collect();
             if f.len() >= 5 {
                 v.push(Gpu {
-                    name: f[0].to_string(),
-                    mem_used: f[1].to_string(),
-                    mem_total: f[2].to_string(),
-                    util: f[3].to_string(),
-                    temp: f[4].to_string(),
+                    name: f[0].into(),
+                    mem_used: f[1].into(),
+                    mem_total: f[2].into(),
+                    util: f[3].into(),
+                    temp: f[4].into(),
                 });
             }
         }
@@ -34,18 +35,19 @@ pub fn gpus() -> Vec<Gpu> {
     v
 }
 
-/// (alias, port) of running `llama ... serve` processes.
+/// (alias, port) of running `llama ... serve` processes. Cheap (one pgrep).
 pub fn servers() -> Vec<(String, String)> {
     let out = Command::new("pgrep").args(["-af", "llama.*serve"]).output();
     let mut v = Vec::new();
     if let Ok(o) = out {
         let s = String::from_utf8_lossy(&o.stdout);
         for line in s.lines() {
+            if !line.contains("serve") {
+                continue;
+            }
             let alias = extract(line, "--alias").unwrap_or_else(|| "?".into());
             let port = extract(line, "--port").unwrap_or_else(|| "?".into());
-            if line.contains("serve") {
-                v.push((alias, port));
-            }
+            v.push((alias, port));
         }
     }
     v
@@ -53,28 +55,68 @@ pub fn servers() -> Vec<(String, String)> {
 
 fn extract(line: &str, flag: &str) -> Option<String> {
     let toks: Vec<&str> = line.split_whitespace().collect();
-    for i in 0..toks.len() {
-        if toks[i] == flag && i + 1 < toks.len() {
-            return Some(toks[i + 1].to_string());
-        }
-    }
-    None
+    toks.iter()
+        .position(|t| *t == flag)
+        .and_then(|i| toks.get(i + 1))
+        .map(|s| s.to_string())
 }
 
-/// Human size of a file or directory path.
+/// Fast human size of a file or a (shallow) directory, via fs metadata — no `du`.
 pub fn size_of(path: &str) -> String {
-    let out = Command::new("du").args(["-sh", path]).output();
-    if let Ok(o) = out {
-        if o.status.success() {
-            let s = String::from_utf8_lossy(&o.stdout);
-            if let Some(first) = s.split_whitespace().next() {
-                return first.to_string();
+    let p = Path::new(path);
+    let bytes = if p.is_file() {
+        p.metadata().map(|m| m.len()).unwrap_or(0)
+    } else if p.is_dir() {
+        let mut sum = 0u64;
+        if let Ok(rd) = std::fs::read_dir(p) {
+            for e in rd.flatten() {
+                if let Ok(m) = e.metadata() {
+                    if m.is_file() {
+                        sum += m.len();
+                    }
+                }
             }
         }
+        sum
+    } else {
+        return "missing".into();
+    };
+    human(bytes)
+}
+
+fn human(b: u64) -> String {
+    const U: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut v = b as f64;
+    let mut i = 0;
+    while v >= 1024.0 && i < U.len() - 1 {
+        v /= 1024.0;
+        i += 1;
     }
-    "missing".into()
+    if i == 0 {
+        format!("{b} B")
+    } else {
+        format!("{v:.1} {}", U[i])
+    }
 }
 
 pub fn path_exists(path: &str) -> bool {
-    std::path::Path::new(path).exists()
+    Path::new(path).exists()
+}
+
+/// systemd --user unit active?
+pub fn unit_active(unit: &str) -> bool {
+    Command::new("systemctl")
+        .args(["--user", "is-active", "--quiet", unit])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+/// Run `systemctl --user <action> <unit>` (start|stop|restart). Non-blocking enough.
+pub fn unit_ctl(action: &str, unit: &str) -> bool {
+    Command::new("systemctl")
+        .args(["--user", action, unit])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
 }
