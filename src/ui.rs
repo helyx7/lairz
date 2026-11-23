@@ -1,6 +1,6 @@
 use crate::app::{App, Role, Screen};
 use ratatui::prelude::*;
-use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
 // red ramp (bright top -> dark) for a 3D-lit look; no backgrounds anywhere
 const L0: Color = Color::Rgb(255, 92, 92);
@@ -30,6 +30,9 @@ pub fn draw(f: &mut Frame, app: &App) {
     let area = f.area();
     if app.screen == Screen::Chat {
         draw_chat(f, area, app);
+        if app.chat_modal {
+            draw_settings_modal(f, area, app);
+        }
         return;
     }
     let chunks = Layout::default()
@@ -257,6 +260,64 @@ fn draw_help(f: &mut Frame, area: Rect, app: &App) {
     );
 }
 
+fn centered_rect(w: u16, h: u16, area: Rect) -> Rect {
+    let x = area.x + area.width.saturating_sub(w) / 2;
+    let y = area.y + area.height.saturating_sub(h) / 2;
+    Rect {
+        x,
+        y,
+        width: w.min(area.width),
+        height: h.min(area.height),
+    }
+}
+
+/// Centered settings modal over the chat; background dimmed, Esc closes.
+fn draw_settings_modal(f: &mut Frame, area: Rect, app: &App) {
+    // dim the rest: fill the whole area with a dark backdrop
+    f.render_widget(
+        Block::default().style(Style::default().bg(Color::Rgb(10, 7, 7))),
+        area,
+    );
+
+    let c = &app.cfg;
+    let rows = [
+        ("effort", c.effort.clone(), "low · medium · high"),
+        ("context", c.ctx.to_string(), "tokens"),
+        ("threads", c.threads.to_string(), "CPU threads"),
+        ("temperature", format!("{:.2}", c.temp), ""),
+        ("reasoning", c.reasoning.clone(), "on · off · auto"),
+        ("color", c.color.clone(), "on · off · auto"),
+    ];
+    let w = 52u16;
+    let h = (rows.len() as u16) + 4;
+    let rect = centered_rect(w, h, area);
+    f.render_widget(Clear, rect);
+
+    let mut lines: Vec<Line> = vec![Line::from("")];
+    for (i, (name, val, hint)) in rows.iter().enumerate() {
+        let sel = app.settings_idx == i;
+        lines.push(Line::from(vec![
+            Span::styled(if sel { " ▌ " } else { "   " }, Style::default().fg(RED).add_modifier(Modifier::BOLD)),
+            Span::styled(format!("{:<13}", name), row_style(sel)),
+            Span::styled("◂ ", Style::default().fg(RED_DIM)),
+            Span::styled(format!("{:^9}", val), Style::default().fg(RED).add_modifier(Modifier::BOLD)),
+            Span::styled(" ▸", Style::default().fg(RED_DIM)),
+            Span::styled(format!("  {hint}"), Style::default().fg(DIM)),
+        ]));
+    }
+    lines.push(Line::from(Span::styled(
+        "   ↑↓ move   ◂▸ change   esc close",
+        Style::default().fg(DIM),
+    )));
+
+    let block = Block::default()
+        .title(Span::styled(" SETTINGS ", Style::default().fg(RED).add_modifier(Modifier::BOLD)))
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(RED_DIM))
+        .style(Style::default().bg(Color::Rgb(18, 10, 10)));
+    f.render_widget(Paragraph::new(lines).block(block), rect);
+}
+
 fn logo_color(row: usize, total: usize) -> Color {
     // red gradient top(bright) -> bottom(dark), same family as the menu logo
     let t = if total <= 1 { 0.0 } else { row as f64 / (total - 1) as f64 };
@@ -353,7 +414,8 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
 
         let bw = LOGO.iter().map(|s| s.chars().count()).max().unwrap_or(0);
         let gap = "   ";
-        let rows = ft.max(block.len());
+        // render only to the logo height so the name tucks right under the ascii
+        let rows = block.len();
         for r in 0..rows {
             let (btxt, bcol) = if r < block.len() {
                 (format!("{:<w$}", block[r].0, w = bw), block[r].1)
@@ -424,7 +486,8 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
         let ph = crate::app::PLACEHOLDERS[app.ph_idx % crate::app::PLACEHOLDERS.len()];
         Line::from(vec![
             Span::styled(" ❯ ", Style::default().fg(RED).add_modifier(Modifier::BOLD)),
-            Span::styled(ph.to_string(), Style::default().fg(RED_DIM).add_modifier(Modifier::ITALIC)),
+            // fainter red for the placeholder ("less opacity")
+            Span::styled(ph.to_string(), Style::default().fg(Color::Rgb(96, 34, 34)).add_modifier(Modifier::ITALIC | Modifier::DIM)),
         ])
     } else {
         Line::from(vec![
