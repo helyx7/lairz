@@ -223,6 +223,18 @@ fn handle_key(app: &mut App, k: KeyEvent) {
 }
 
 fn handle_chat_key(app: &mut App, code: KeyCode) {
+    // settings modal captures keys first
+    if app.chat_modal {
+        match code {
+            KeyCode::Esc => app.chat_modal = false,
+            KeyCode::Up | KeyCode::Char('k') => app.settings_up(),
+            KeyCode::Down | KeyCode::Char('j') => app.settings_down(),
+            KeyCode::Left | KeyCode::Char('h') => app.settings_adjust(-1),
+            KeyCode::Right | KeyCode::Char('l') => app.settings_adjust(1),
+            _ => {}
+        }
+        return;
+    }
     match code {
         KeyCode::Esc => app.screen = Screen::Menu,
         KeyCode::Enter => {
@@ -240,6 +252,9 @@ fn handle_chat_key(app: &mut App, code: KeyCode) {
         KeyCode::Backspace => {
             if !app.streaming {
                 app.input.pop();
+                if app.input.is_empty() {
+                    app.ph_idx = app.ph_idx.wrapping_add(1); // new placeholder after deleting
+                }
             }
         }
         KeyCode::Char(c) => {
