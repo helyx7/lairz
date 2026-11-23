@@ -1,0 +1,58 @@
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct Config {
+    /// reasoning effort: low | medium | high
+    pub effort: String,
+    pub ctx: u32,
+    pub threads: u32,
+    pub temp: f32,
+    /// on | off | auto
+    pub reasoning: String,
+    /// on | off | auto
+    pub color: String,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            effort: "medium".into(),
+            ctx: 16384,
+            threads: 16,
+            temp: 0.7,
+            reasoning: "auto".into(),
+            color: "on".into(),
+        }
+    }
+}
+
+impl Config {
+    pub fn path() -> PathBuf {
+        let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
+        base.join("zoko57").join("config.toml")
+    }
+
+    pub fn load() -> Config {
+        let p = Config::path();
+        match std::fs::read_to_string(&p) {
+            Ok(s) => toml::from_str(&s).unwrap_or_default(),
+            Err(_) => {
+                let c = Config::default();
+                c.save();
+                c
+            }
+        }
+    }
+
+    pub fn save(&self) {
+        let p = Config::path();
+        if let Some(dir) = p.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Ok(s) = toml::to_string_pretty(self) {
+            let _ = std::fs::write(&p, s);
+        }
+    }
+}
