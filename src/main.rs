@@ -8,7 +8,9 @@ mod ui;
 
 use app::{App, Screen};
 use crossterm::{
-    event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind},
+    event::{
+        self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers,
+    },
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
@@ -52,6 +54,15 @@ fn main() -> io::Result<()> {
             _ => {}
         }
     }
+    // Restore the terminal even if we panic, so the shell is never left in
+    // raw mode / the alternate screen.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = disable_raw_mode();
+        let _ = execute!(io::stdout(), LeaveAlternateScreen, DisableMouseCapture);
+        default_hook(info);
+    }));
+
     let mut term = setup()?;
     let mut app = App::new();
     let res = run(&mut term, &mut app);
@@ -125,6 +136,13 @@ fn run(term: &mut Term, app: &mut App) -> io::Result<()> {
         if event::poll(Duration::from_millis(1000))? {
             if let Event::Key(k) = event::read()? {
                 if k.kind != KeyEventKind::Press {
+                    continue;
+                }
+                // Ctrl-C / Ctrl-D always quit cleanly (raw mode eats the signal).
+                if k.modifiers.contains(KeyModifiers::CONTROL)
+                    && matches!(k.code, KeyCode::Char('c') | KeyCode::Char('d'))
+                {
+                    app.quit = true;
                     continue;
                 }
                 handle_key(app, k.code);
