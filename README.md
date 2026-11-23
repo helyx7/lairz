@@ -10,7 +10,7 @@
 </pre>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-0.5.0-ee2c2c">
+  <img alt="version" src="https://img.shields.io/badge/version-0.5.1-ee2c2c">
   <img alt="rust" src="https://img.shields.io/badge/rust-1.100-ee2c2c?logo=rust&logoColor=white">
   <img alt="tui" src="https://img.shields.io/badge/TUI-ratatui-8c1818">
   <img alt="platform" src="https://img.shields.io/badge/platform-Linux-111111?logo=linux&logoColor=white">
@@ -42,6 +42,21 @@ install -m 755 target/release/zoko ~/.local/bin/zoko
 ```
 
 A `z0k0` shell function (in `~/.config/zsh/aliases.zsh`) ensures the llama.cpp servers are up, then launches the TUI.
+
+## Chat
+
+Selecting a llama.cpp model opens a **full-screen in-TUI chat** (no drop to a plain terminal). It streams from the model's running server over the OpenAI API. Slash commands:
+
+| command | action |
+|---------|--------|
+| `/help`, `/command` | list commands |
+| `/clear` | clear the conversation |
+| `/effort <low\|medium\|high>` | set reasoning effort |
+| `/model <n\|name>` | switch model |
+| `/skills` | (stub) |
+| `/exit`, `esc` | back to menu |
+
+`Ctrl-C` quits. The launch screen shows the logo (`src/logo.txt`) with the model name under it.
 
 ## Customize models
 

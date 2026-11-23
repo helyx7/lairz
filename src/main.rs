@@ -2,6 +2,7 @@
 mod app;
 mod backend;
 mod chat;
+mod stream;
 mod config;
 mod model;
 mod stats;
@@ -10,7 +11,8 @@ mod ui;
 use app::{App, Screen};
 use crossterm::{
     event::{
-        self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers,
+        self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
+        KeyModifiers,
     },
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
@@ -133,8 +135,14 @@ fn run(term: &mut Term, app: &mut App) -> io::Result<()> {
             return Ok(());
         }
 
-        // Poll so the Stats screen can refresh periodically.
-        if event::poll(Duration::from_millis(1000))? {
+        // drain streaming tokens into the transcript
+        if app.streaming {
+            app.drain_stream();
+        }
+
+        // short poll while streaming so tokens render smoothly
+        let timeout = if app.streaming { 40 } else { 1000 };
+        if event::poll(Duration::from_millis(timeout))? {
             if let Event::Key(k) = event::read()? {
                 if k.kind != KeyEventKind::Press {
                     continue;
@@ -146,7 +154,7 @@ fn run(term: &mut Term, app: &mut App) -> io::Result<()> {
                     app.quit = true;
                     continue;
                 }
-                handle_key(app, k.code);
+                handle_key(app, k);
             }
         } else {
             match app.screen {
@@ -158,7 +166,13 @@ fn run(term: &mut Term, app: &mut App) -> io::Result<()> {
     }
 }
 
-fn handle_key(app: &mut App, code: KeyCode) {
+fn handle_key(app: &mut App, k: KeyEvent) {
+    let code = k.code;
+    // Chat has its own key handling (typing), so branch before the global 'q'.
+    if app.screen == Screen::Chat {
+        handle_chat_key(app, code);
+        return;
+    }
     // global quit
     if let KeyCode::Char('q') = code {
         app.quit = true;
@@ -204,6 +218,36 @@ fn handle_key(app: &mut App, code: KeyCode) {
             KeyCode::Esc => app.screen = Screen::Menu,
             _ => {}
         },
+        Screen::Chat => {}
+    }
+}
+
+fn handle_chat_key(app: &mut App, code: KeyCode) {
+    match code {
+        KeyCode::Esc => app.screen = Screen::Menu,
+        KeyCode::Enter => {
+            if app.streaming {
+                return;
+            }
+            let line = app.input.trim().to_string();
+            if line.starts_with('/') {
+                app.input.clear();
+                app.chat_command(&line);
+            } else {
+                app.send();
+            }
+        }
+        KeyCode::Backspace => {
+            if !app.streaming {
+                app.input.pop();
+            }
+        }
+        KeyCode::Char(c) => {
+            if !app.streaming {
+                app.input.push(c);
+            }
+        }
+        _ => {}
     }
 }
 

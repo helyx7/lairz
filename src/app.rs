@@ -1,12 +1,27 @@
 use crate::config::Config;
 use crate::model::Model;
 use crate::stats;
+use crate::stream;
+use std::sync::mpsc::Receiver;
 
 #[derive(PartialEq, Eq, Clone, Copy)]
 pub enum Screen {
     Menu,
     Settings,
     Stats,
+    Chat,
+}
+
+#[derive(PartialEq, Eq, Clone, Copy)]
+pub enum Role {
+    User,
+    Assistant,
+    System,
+}
+
+pub struct Msg {
+    pub role: Role,
+    pub text: String,
 }
 
 pub struct StatsCache {
@@ -29,6 +44,12 @@ pub struct App {
     pub sizes: Vec<(String, bool)>,
     /// per-model running flag, refreshed cheaply on a timer
     pub running: Vec<bool>,
+    // --- chat screen ---
+    pub chat_model: usize,
+    pub msgs: Vec<Msg>,
+    pub input: String,
+    pub streaming: bool,
+    pub rx: Option<Receiver<stream::Ev>>,
 }
 
 pub const SETTINGS_FIELDS: usize = 6;
@@ -62,6 +83,11 @@ impl App {
             quit: false,
             sizes,
             running,
+            chat_model: 0,
+            msgs: Vec::new(),
+            input: String::new(),
+            streaming: false,
+            rx: None,
         };
         // preselect the last-used model
         if !app.cfg.last_model.is_empty() {
@@ -75,11 +101,173 @@ impl App {
 
     /// Launch a model by index (used by ⏎ and number keys).
     pub fn launch_model(&mut self, idx: usize) {
-        if idx < self.models.len() {
-            self.cfg.last_model = self.models[idx].name.clone();
-            self.cfg.save();
-            self.launch = Some(idx);
+        use crate::model::Backend;
+        if idx >= self.models.len() {
+            return;
         }
+        self.cfg.last_model = self.models[idx].name.clone();
+        self.cfg.save();
+        match self.models[idx].backend {
+            Backend::LlamaCpp => self.enter_chat(idx),
+            // Transformers backend runs its own process outside the TUI
+            Backend::Transformers => self.launch = Some(idx),
+        }
+    }
+
+    /// Enter the in-TUI chat screen for a llama.cpp model (reuses its server).
+    pub fn enter_chat(&mut self, idx: usize) {
+        self.chat_model = idx;
+        self.msgs.clear();
+        self.input.clear();
+        self.streaming = false;
+        self.rx = None;
+        // start the server if it is down (loads while the user reads the logo)
+        let m = &self.models[idx];
+        if let Some(u) = &m.unit {
+            if !self.running.get(idx).copied().unwrap_or(false) {
+                stats::unit_ctl("start", u);
+            }
+        }
+        self.msgs.push(Msg {
+            role: Role::System,
+            text: String::new(), // welcome marker; renderer shows the logo
+        });
+        self.screen = Screen::Chat;
+    }
+
+    /// Send the current input as a chat turn (starts streaming).
+    pub fn send(&mut self) {
+        if self.streaming {
+            return;
+        }
+        let text = self.input.trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        self.input.clear();
+        self.msgs.push(Msg { role: Role::User, text: text.clone() });
+        self.msgs.push(Msg { role: Role::Assistant, text: String::new() });
+
+        // build OpenAI messages from history (skip system markers)
+        let mut arr: Vec<serde_json::Value> = Vec::new();
+        for m in &self.msgs {
+            let role = match m.role {
+                Role::User => "user",
+                Role::Assistant => "assistant",
+                Role::System => continue,
+            };
+            if m.text.is_empty() {
+                continue;
+            }
+            arr.push(serde_json::json!({"role": role, "content": m.text}));
+        }
+        let model = &self.models[self.chat_model];
+        let body = serde_json::json!({
+            "model": model.name,
+            "messages": arr,
+            "stream": true,
+            "temperature": self.cfg.temp,
+        })
+        .to_string();
+        let url = format!("http://127.0.0.1:{}/v1/chat/completions", model.port);
+        self.rx = Some(stream::spawn(url, body));
+        self.streaming = true;
+    }
+
+    /// Drain streaming tokens into the last assistant message.
+    pub fn drain_stream(&mut self) {
+        let mut done = false;
+        if let Some(rx) = &self.rx {
+            while let Ok(ev) = rx.try_recv() {
+                match ev {
+                    stream::Ev::Token(t) => {
+                        if let Some(last) = self.msgs.last_mut() {
+                            last.text.push_str(&t);
+                        }
+                    }
+                    stream::Ev::Done => {
+                        done = true;
+                        break;
+                    }
+                    stream::Ev::Err(e) => {
+                        self.msgs.push(Msg {
+                            role: Role::System,
+                            text: format!("error: {e}"),
+                        });
+                        done = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if done {
+            self.streaming = false;
+            self.rx = None;
+        }
+    }
+
+    /// Handle a `/command`. Returns to menu on /exit.
+    pub fn chat_command(&mut self, raw: &str) {
+        let mut parts = raw.trim().splitn(2, char::is_whitespace);
+        let cmd = parts.next().unwrap_or("");
+        let arg = parts.next().unwrap_or("").trim();
+        match cmd {
+            "/exit" | "/quit" => {
+                self.screen = Screen::Menu;
+            }
+            "/clear" => {
+                self.msgs.clear();
+                self.msgs.push(Msg { role: Role::System, text: String::new() });
+            }
+            "/help" | "/command" | "/commands" => {
+                self.msgs.push(Msg {
+                    role: Role::System,
+                    text: "commands: /clear  /help  /effort <low|medium|high>  /model <n|name>  /skills  /exit".into(),
+                });
+            }
+            "/effort" => {
+                if matches!(arg, "low" | "medium" | "high") {
+                    self.cfg.effort = arg.to_string();
+                    self.cfg.save();
+                    self.sys(format!("effort → {arg}"));
+                } else {
+                    self.sys(format!("effort is {} (use low|medium|high)", self.cfg.effort));
+                }
+            }
+            "/model" => {
+                if let Some(i) = self.resolve_model(arg) {
+                    self.enter_chat(i);
+                } else {
+                    let names: Vec<String> =
+                        self.models.iter().enumerate().map(|(i, m)| format!("{}:{}", i + 1, m.name)).collect();
+                    self.sys(format!("models: {}", names.join("  ")));
+                }
+            }
+            "/skills" => {
+                self.sys("skills: none configured (stub)".into());
+            }
+            other => {
+                self.sys(format!("unknown command: {other}  (/help)"));
+            }
+        }
+    }
+
+    fn sys(&mut self, text: String) {
+        self.msgs.push(Msg { role: Role::System, text });
+    }
+
+    fn resolve_model(&self, arg: &str) -> Option<usize> {
+        if arg.is_empty() {
+            return None;
+        }
+        if let Ok(n) = arg.parse::<usize>() {
+            if n >= 1 && n <= self.models.len() {
+                return Some(n - 1);
+            }
+        }
+        self.models
+            .iter()
+            .position(|m| m.name == arg || m.label.eq_ignore_ascii_case(arg))
     }
 
     /// Cheap probe (one pgrep): which models have a live server, matched by port.

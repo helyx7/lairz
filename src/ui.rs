@@ -1,4 +1,4 @@
-use crate::app::{App, Screen};
+use crate::app::{App, Role, Screen};
 use ratatui::prelude::*;
 use ratatui::widgets::{Block, Borders, Paragraph};
 
@@ -24,8 +24,14 @@ pub const LOGO: &[&str] = &[
     "████  ████  █ █  ████     ███    ██ ",
 ];
 
+const CHATLOGO: &str = include_str!("logo.txt");
+
 pub fn draw(f: &mut Frame, app: &App) {
     let area = f.area();
+    if app.screen == Screen::Chat {
+        draw_chat(f, area, app);
+        return;
+    }
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -42,6 +48,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         Screen::Menu => draw_menu(f, chunks[2], app),
         Screen::Settings => draw_settings(f, chunks[2], app),
         Screen::Stats => draw_stats(f, chunks[2], app),
+        Screen::Chat => {}
     }
     draw_help(f, chunks[3], app);
 }
@@ -231,6 +238,7 @@ fn draw_help(f: &mut Frame, area: Rect, app: &App) {
         Screen::Menu => "  ↑↓ move   ⏎ chat   x start/stop   R restart   s settings   t stats   q quit",
         Screen::Settings => "  ↑↓ field   ◂▸ change   esc back   q quit",
         Screen::Stats => "  r refresh   esc back   q quit",
+        Screen::Chat => "",
     };
     let mut spans = vec![Span::styled(txt, Style::default().fg(DIM))];
     if !app.status.is_empty() {
@@ -246,6 +254,163 @@ fn draw_help(f: &mut Frame, area: Rect, app: &App) {
                 .border_style(Style::default().fg(RED_DIM)),
         ),
         area,
+    );
+}
+
+fn logo_color(row: usize, total: usize) -> Color {
+    // red gradient top(bright) -> bottom(dark), same family as the menu logo
+    let t = if total <= 1 { 0.0 } else { row as f64 / (total - 1) as f64 };
+    let r = (255.0 - t * 140.0) as u8;
+    let g = (92.0 - t * 80.0).max(10.0) as u8;
+    let b = (92.0 - t * 80.0).max(10.0) as u8;
+    Color::Rgb(r, g, b)
+}
+
+fn wrap(s: &str, w: usize) -> Vec<String> {
+    if w == 0 {
+        return vec![s.to_string()];
+    }
+    let mut out = Vec::new();
+    for para in s.split('\n') {
+        let mut line = String::new();
+        for word in para.split(' ') {
+            if word.chars().count() > w {
+                if !line.is_empty() {
+                    out.push(std::mem::take(&mut line));
+                }
+                let mut chunk = String::new();
+                for c in word.chars() {
+                    if chunk.chars().count() == w {
+                        out.push(std::mem::take(&mut chunk));
+                    }
+                    chunk.push(c);
+                }
+                line = chunk;
+                continue;
+            }
+            let add = if line.is_empty() { word.len() } else { line.len() + 1 + word.len() };
+            if add > w {
+                out.push(std::mem::take(&mut line));
+                line = word.to_string();
+            } else {
+                if !line.is_empty() {
+                    line.push(' ');
+                }
+                line.push_str(word);
+            }
+        }
+        out.push(line);
+    }
+    out
+}
+
+fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
+    let m = &app.models[app.chat_model];
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(1),
+            Constraint::Min(0),
+            Constraint::Length(1),
+        ])
+        .split(area);
+
+    // header
+    let mut hspans = vec![
+        Span::styled(" Z0K0", Style::default().fg(RED).add_modifier(Modifier::BOLD)),
+        Span::styled("57 ", Style::default().fg(WHITE).add_modifier(Modifier::BOLD)),
+        Span::styled("❯ ", Style::default().fg(RED_DIM)),
+        Span::styled(m.label.clone(), Style::default().fg(FG)),
+    ];
+    if app.streaming {
+        hspans.push(Span::styled("   ▍streaming", Style::default().fg(Color::Green)));
+    }
+    f.render_widget(Paragraph::new(Line::from(hspans)), chunks[0]);
+
+    let body = chunks[1];
+    let w = body.width.saturating_sub(2) as usize;
+    let h = body.height as usize;
+
+    // welcome = only the system marker, no real turns yet
+    let has_turns = app.msgs.iter().any(|x| !x.text.is_empty());
+    let mut lines: Vec<Line> = Vec::new();
+    if !has_turns {
+        lines.push(Line::from(""));
+        let logo: Vec<&str> = CHATLOGO.lines().collect();
+        let total = logo.len();
+        for (i, row) in logo.iter().enumerate() {
+            lines.push(Line::from(Span::styled(
+                format!("  {row}"),
+                Style::default().fg(logo_color(i, total)).add_modifier(Modifier::BOLD),
+            )));
+        }
+        let lw = logo.iter().map(|s| s.chars().count()).max().unwrap_or(0);
+        let pad = lw.saturating_sub(m.label.chars().count());
+        lines.push(Line::from(Span::styled(
+            format!("  {}{}", " ".repeat(pad), m.label),
+            Style::default().fg(RED_DIM),
+        )));
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            "  /help  /model  /effort  /clear  /skills  /exit",
+            Style::default().fg(DIM),
+        )));
+    } else {
+        for msg in &app.msgs {
+            if msg.text.is_empty() {
+                continue;
+            }
+            match msg.role {
+                Role::User => {
+                    for (i, l) in wrap(&msg.text, w.saturating_sub(2)).into_iter().enumerate() {
+                        let prefix = if i == 0 { "❯ " } else { "  " };
+                        lines.push(Line::from(vec![
+                            Span::styled(prefix, Style::default().fg(RED)),
+                            Span::styled(l, Style::default().fg(WHITE).add_modifier(Modifier::BOLD)),
+                        ]));
+                    }
+                }
+                Role::Assistant => {
+                    for l in wrap(&msg.text, w) {
+                        lines.push(Line::from(Span::styled(l, Style::default().fg(FG))));
+                    }
+                }
+                Role::System => {
+                    for l in wrap(&msg.text, w) {
+                        lines.push(Line::from(Span::styled(
+                            format!("· {l}"),
+                            Style::default().fg(RED_DIM),
+                        )));
+                    }
+                }
+            }
+            lines.push(Line::from(""));
+        }
+    }
+    // bottom-pin
+    if lines.len() > h {
+        let start = lines.len() - h;
+        lines = lines.split_off(start);
+    }
+    f.render_widget(Paragraph::new(lines), pad(body));
+
+    // input
+    let input_line = if app.streaming {
+        Line::from(Span::styled(" … generating (Ctrl-C to quit)", Style::default().fg(DIM)))
+    } else {
+        Line::from(vec![
+            Span::styled(" ❯ ", Style::default().fg(RED).add_modifier(Modifier::BOLD)),
+            Span::styled(app.input.clone(), Style::default().fg(WHITE)),
+            Span::styled("▌", Style::default().fg(RED_DIM)),
+        ])
+    };
+    f.render_widget(
+        Paragraph::new(input_line).block(
+            Block::default()
+                .borders(Borders::TOP)
+                .border_style(Style::default().fg(RED_DIM)),
+        ),
+        chunks[2],
     );
 }
 

@@ -1,0 +1,48 @@
+//! Background streaming worker: POSTs a chat request to the model server and
+//! sends tokens back over a channel so the TUI stays responsive.
+use std::sync::mpsc::{channel, Receiver};
+use std::io::BufRead;
+use std::time::Duration;
+
+pub enum Ev {
+    Token(String),
+    Done,
+    Err(String),
+}
+
+pub fn spawn(url: String, body: String) -> Receiver<Ev> {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let req = ureq::post(&url)
+            .set("Content-Type", "application/json")
+            .timeout(Duration::from_secs(600));
+        match req.send_string(&body) {
+            Ok(resp) => {
+                let reader = std::io::BufReader::new(resp.into_reader());
+                for line in reader.lines() {
+                    let line = match line {
+                        Ok(x) => x,
+                        Err(_) => break,
+                    };
+                    if let Some(d) = line.strip_prefix("data: ") {
+                        if d.trim() == "[DONE]" {
+                            break;
+                        }
+                        if let Ok(v) = serde_json::from_str::<serde_json::Value>(d) {
+                            if let Some(t) = v["choices"][0]["delta"]["content"].as_str() {
+                                if tx.send(Ev::Token(t.to_string())).is_err() {
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                }
+                let _ = tx.send(Ev::Done);
+            }
+            Err(e) => {
+                let _ = tx.send(Ev::Err(format!("{e}")));
+            }
+        }
+    });
+    rx
+}
