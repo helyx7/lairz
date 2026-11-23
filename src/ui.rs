@@ -397,9 +397,9 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
     let mut lines: Vec<Line> = Vec::new();
     if !has_turns {
         lines.push(Line::from(""));
-        // flower (left) and ZOKO57 block logo (right) side by side, top-left
-        let flower: Vec<&str> = CHATLOGO.lines().collect();
-        let ft = flower.len();
+        // ZOKO57 block logo (left) + skull (right), skull vertically centered on the word
+        let skull: Vec<&str> = CHATLOGO.lines().collect();
+        let st = skull.len();
 
         let mut block: Vec<(String, Color)> = Vec::new();
         let bt = LOGO.len();
@@ -414,32 +414,33 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
 
         let bw = LOGO.iter().map(|s| s.chars().count()).max().unwrap_or(0);
         let gap = "   ";
-        // render only to the logo height so the name tucks right under the ascii
-        let rows = block.len();
-        for r in 0..rows {
-            let (btxt, bcol) = if r < block.len() {
-                (format!("{:<w$}", block[r].0, w = bw), block[r].1)
+        let total = block.len().max(st);
+        let block_off = (total - block.len()) / 2; // center the word against the skull
+        let skull_off = total.saturating_sub(st) / 2;
+        let name_row = block_off + block.len(); // name just under the word
+        let center = bw.saturating_sub(m.label.chars().count()) / 2;
+        let name_indent = center + center / 2; // center-right
+        let n = total.max(name_row + 1);
+        for r in 0..n {
+            let (lraw, lcol) = if r >= block_off && r < block_off + block.len() {
+                (block[r - block_off].0.clone(), block[r - block_off].1)
+            } else if r == name_row {
+                (format!("{}{}", " ".repeat(name_indent), m.label), RED_DIM)
             } else {
-                (" ".repeat(bw), FG)
+                (String::new(), FG)
             };
-            let (ftxt, fcol) = if r < ft {
-                (flower[r].to_string(), logo_color(r, ft))
+            let ltxt = format!("{:<w$}", lraw, w = bw);
+            let (rtxt, rcol) = if r >= skull_off && r < skull_off + st {
+                (skull[r - skull_off].to_string(), logo_color(r - skull_off, st))
             } else {
                 (String::new(), FG)
             };
             lines.push(Line::from(vec![
-                Span::styled(format!("  {btxt}"), Style::default().fg(bcol).add_modifier(Modifier::BOLD)),
+                Span::styled(format!("  {ltxt}"), Style::default().fg(lcol).add_modifier(Modifier::BOLD)),
                 Span::styled(gap.to_string(), Style::default()),
-                Span::styled(ftxt, Style::default().fg(fcol).add_modifier(Modifier::BOLD)),
+                Span::styled(rtxt, Style::default().fg(rcol).add_modifier(Modifier::BOLD)),
             ]));
         }
-        // model name tucked just under the "57", center-right of the block
-        let center = bw.saturating_sub(m.label.chars().count()) / 2;
-        let name_indent = 2 + center + center / 2; // center-right, not full right
-        lines.push(Line::from(Span::styled(
-            format!("{}{}", " ".repeat(name_indent), m.label),
-            Style::default().fg(RED_DIM),
-        )));
     } else {
         for msg in &app.msgs {
             if msg.text.is_empty() {
