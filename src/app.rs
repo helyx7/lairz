@@ -50,7 +50,18 @@ pub struct App {
     pub input: String,
     pub streaming: bool,
     pub rx: Option<Receiver<stream::Ev>>,
+    /// rotating placeholder index (advances whenever input goes empty)
+    pub ph_idx: usize,
 }
+
+pub const PLACEHOLDERS: &[&str] = &[
+    "ask anything…",
+    "type a message…",
+    "/help for commands",
+    "/model to switch model",
+    "/effort to tune reasoning",
+    "/clear to reset chat",
+];
 
 pub const SETTINGS_FIELDS: usize = 6;
 
@@ -88,6 +99,7 @@ impl App {
             input: String::new(),
             streaming: false,
             rx: None,
+            ph_idx: 0,
         };
         // preselect the last-used model
         if !app.cfg.last_model.is_empty() {
@@ -145,6 +157,7 @@ impl App {
             return;
         }
         self.input.clear();
+        self.ph_idx = self.ph_idx.wrapping_add(1); // rotate placeholder for next empty input
         self.msgs.push(Msg { role: Role::User, text: text.clone() });
         self.msgs.push(Msg { role: Role::Assistant, text: String::new() });
 
@@ -218,6 +231,7 @@ impl App {
             "/clear" => {
                 self.msgs.clear();
                 self.msgs.push(Msg { role: Role::System, text: String::new() });
+                self.ph_idx = self.ph_idx.wrapping_add(1);
             }
             "/help" | "/command" | "/commands" => {
                 self.msgs.push(Msg {
