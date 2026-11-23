@@ -339,7 +339,6 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
         // flower (left) and ZOKO57 block logo (right) side by side, top-left
         let flower: Vec<&str> = CHATLOGO.lines().collect();
         let ft = flower.len();
-        let fw = flower.iter().map(|s| s.chars().count()).max().unwrap_or(0);
 
         let mut block: Vec<(String, Color)> = Vec::new();
         let bt = LOGO.len();
@@ -352,28 +351,29 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
             .collect();
         block.push((shadow, Color::Rgb(84, 10, 10)));
 
+        let bw = LOGO.iter().map(|s| s.chars().count()).max().unwrap_or(0);
         let gap = "   ";
         let rows = ft.max(block.len());
         for r in 0..rows {
-            let (ftxt, fcol) = if r < ft {
-                (format!("{:<w$}", flower[r], w = fw), logo_color(r, ft))
-            } else {
-                (" ".repeat(fw), FG)
-            };
             let (btxt, bcol) = if r < block.len() {
-                (block[r].0.clone(), block[r].1)
+                (format!("{:<w$}", block[r].0, w = bw), block[r].1)
+            } else {
+                (" ".repeat(bw), FG)
+            };
+            let (ftxt, fcol) = if r < ft {
+                (flower[r].to_string(), logo_color(r, ft))
             } else {
                 (String::new(), FG)
             };
             lines.push(Line::from(vec![
-                Span::styled(format!("  {ftxt}"), Style::default().fg(fcol).add_modifier(Modifier::BOLD)),
+                Span::styled(format!("  {btxt}"), Style::default().fg(bcol).add_modifier(Modifier::BOLD)),
                 Span::styled(gap.to_string(), Style::default()),
-                Span::styled(btxt, Style::default().fg(bcol).add_modifier(Modifier::BOLD)),
+                Span::styled(ftxt, Style::default().fg(fcol).add_modifier(Modifier::BOLD)),
             ]));
         }
-        // model name under the block (right side), small gap
-        let name_indent = 2 + fw + gap.len();
-        lines.push(Line::from(""));
+        // model name tucked just under the "57", center-right of the block
+        let center = bw.saturating_sub(m.label.chars().count()) / 2;
+        let name_indent = 2 + center + center / 2; // center-right, not full right
         lines.push(Line::from(Span::styled(
             format!("{}{}", " ".repeat(name_indent), m.label),
             Style::default().fg(RED_DIM),
