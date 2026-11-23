@@ -52,6 +52,8 @@ pub struct App {
     pub rx: Option<Receiver<stream::Ev>>,
     /// rotating placeholder index (advances whenever input goes empty)
     pub ph_idx: usize,
+    /// settings modal open over the chat screen
+    pub chat_modal: bool,
 }
 
 pub const PLACEHOLDERS: &[&str] = &[
@@ -100,6 +102,7 @@ impl App {
             streaming: false,
             rx: None,
             ph_idx: 0,
+            chat_modal: false,
         };
         // preselect the last-used model
         if !app.cfg.last_model.is_empty() {
@@ -133,6 +136,7 @@ impl App {
         self.input.clear();
         self.streaming = false;
         self.rx = None;
+        self.chat_modal = false;
         // start the server if it is down (loads while the user reads the logo)
         let m = &self.models[idx];
         if let Some(u) = &m.unit {
@@ -236,8 +240,11 @@ impl App {
             "/help" | "/command" | "/commands" => {
                 self.msgs.push(Msg {
                     role: Role::System,
-                    text: "commands: /clear  /help  /effort <low|medium|high>  /model <n|name>  /skills  /exit".into(),
+                    text: "commands: /clear  /help  /settings  /effort <low|medium|high>  /model <n|name>  /skills  /exit".into(),
                 });
+            }
+            "/settings" | "/set" => {
+                self.chat_modal = true;
             }
             "/effort" => {
                 if matches!(arg, "low" | "medium" | "high") {
@@ -245,7 +252,8 @@ impl App {
                     self.cfg.save();
                     self.sys(format!("effort → {arg}"));
                 } else {
-                    self.sys(format!("effort is {} (use low|medium|high)", self.cfg.effort));
+                    // no/invalid arg → open the settings modal
+                    self.chat_modal = true;
                 }
             }
             "/model" => {
