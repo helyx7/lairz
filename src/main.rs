@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 mod app;
 mod backend;
 mod config;
@@ -63,8 +64,12 @@ fn run(term: &mut Term, app: &mut App) -> io::Result<()> {
                 }
                 handle_key(app, k.code);
             }
-        } else if app.screen == Screen::Stats {
-            app.refresh_stats();
+        } else {
+            match app.screen {
+                Screen::Stats => app.refresh_stats(),
+                Screen::Menu => app.refresh_running(),
+                _ => {}
+            }
         }
     }
 }
@@ -88,6 +93,11 @@ fn handle_key(app: &mut App, code: KeyCode) {
                 app.refresh_stats();
                 app.screen = Screen::Stats;
             }
+            KeyCode::Char('x') => {
+                let running = app.running.get(app.menu_idx).copied().unwrap_or(false);
+                app.server_action(if running { "stop" } else { "start" });
+            }
+            KeyCode::Char('R') => app.server_action("restart"),
             _ => {}
         },
         Screen::Settings => match code {
@@ -112,9 +122,22 @@ fn run_backend(term: &mut Term, app: &mut App, idx: usize) -> io::Result<()> {
     let m = app.models[idx].clone();
     let cmd = backend::chat_command(&m, &app.cfg);
 
+    // Free VRAM: if this model's own server is running, stop it for the chat
+    // then restart it afterwards (8 GB GPU can't hold model twice).
+    let mut paused_unit: Option<String> = None;
+    if app.running.get(idx).copied().unwrap_or(false) {
+        if let Some(u) = &m.unit {
+            stats::unit_ctl("stop", u);
+            paused_unit = Some(u.clone());
+        }
+    }
+
     teardown(term)?;
     {
         let mut out = io::stdout();
+        if paused_unit.is_some() {
+            println!("\n\x1b[2m  stopped {}'s server to free VRAM; will restart on return\x1b[0m", m.label);
+        }
         match cmd {
             Ok(mut c) => {
                 println!("\n\x1b[1;32m▶ launching {}\x1b[0m  [{}]", m.label, m.backend.tag());
@@ -138,6 +161,11 @@ fn run_backend(term: &mut Term, app: &mut App, idx: usize) -> io::Result<()> {
         let mut buf = String::new();
         let _ = io::stdin().read_line(&mut buf);
     }
+    // restart the server we paused
+    if let Some(u) = paused_unit {
+        stats::unit_ctl("start", &u);
+    }
+    app.refresh_running();
     // restore TUI
     *term = setup()?;
     term.clear()?;

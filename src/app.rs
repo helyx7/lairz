@@ -25,6 +25,10 @@ pub struct App {
     pub status: String,
     pub launch: Option<usize>,
     pub quit: bool,
+    /// per-model size string, computed once (fast fs scan)
+    pub sizes: Vec<(String, bool)>,
+    /// per-model running flag, refreshed cheaply on a timer
+    pub running: Vec<bool>,
 }
 
 pub const SETTINGS_FIELDS: usize = 6;
@@ -32,7 +36,21 @@ pub const SETTINGS_FIELDS: usize = 6;
 impl App {
     pub fn new() -> Self {
         let models = crate::model::registry();
-        App {
+        // sizes computed once at startup (fast, no `du`)
+        let sizes: Vec<(String, bool)> = models
+            .iter()
+            .map(|m| {
+                let exists = stats::path_exists(&m.path);
+                let sz = if exists {
+                    stats::size_of(&m.path)
+                } else {
+                    "missing".into()
+                };
+                (sz, exists)
+            })
+            .collect();
+        let running = vec![false; models.len()];
+        let mut app = App {
             cfg: Config::load(),
             models,
             screen: Screen::Menu,
@@ -42,6 +60,42 @@ impl App {
             status: String::new(),
             launch: None,
             quit: false,
+            sizes,
+            running,
+        };
+        app.refresh_running();
+        app
+    }
+
+    /// Cheap probe (one pgrep): which models have a live server, matched by port.
+    pub fn refresh_running(&mut self) {
+        let servers = stats::servers();
+        for (i, m) in self.models.iter().enumerate() {
+            let p = m.port.to_string();
+            self.running[i] = servers.iter().any(|(_, port)| *port == p);
+        }
+    }
+
+    /// Start/stop/restart the selected model's systemd unit.
+    pub fn server_action(&mut self, action: &str) {
+        let m = &self.models[self.menu_idx.min(self.models.len().saturating_sub(1))];
+        if self.menu_idx >= self.models.len() {
+            return;
+        }
+        match &m.unit {
+            Some(u) => {
+                let label = m.label.clone();
+                let u = u.clone();
+                if stats::unit_ctl(action, &u) {
+                    self.status = format!("{action} {label} ✓");
+                } else {
+                    self.status = format!("{action} {label} failed");
+                }
+                self.refresh_running();
+            }
+            None => {
+                self.status = format!("{}: no server unit", m.label);
+            }
         }
     }
 
@@ -76,17 +130,14 @@ impl App {
     }
 
     pub fn refresh_stats(&mut self) {
+        // reuse the sizes computed once at startup; only GPU+servers are live
         let sizes = self
             .models
             .iter()
-            .map(|m| {
-                let exists = stats::path_exists(&m.path);
-                let sz = if exists {
-                    stats::size_of(&m.path)
-                } else {
-                    "missing".into()
-                };
-                (m.label.clone(), sz, exists)
+            .enumerate()
+            .map(|(i, m)| {
+                let (sz, ex) = &self.sizes[i];
+                (m.label.clone(), sz.clone(), *ex)
             })
             .collect();
         self.stats = Some(StatsCache {
@@ -94,6 +145,7 @@ impl App {
             servers: stats::servers(),
             sizes,
         });
+        self.refresh_running();
     }
 
     pub fn settings_down(&mut self) {

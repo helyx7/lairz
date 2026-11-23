@@ -14,9 +14,12 @@ Launch with `z0k0` (or `zoko`): a full-screen menu to chat with local models, tu
 
 ## Features
 
-- **Menu** — pick a model, hit ⏎ to chat. Arrow keys / `j`/`k`.
+- **Menu** — live `●`/`○` per model (server up/down) with port + real on-disk size; `⏎` to chat. Arrow keys / `j`/`k`.
+- **Server control** — `x` start/stop the selected model's server, `R` restart (systemd `--user` units). Status refreshes on a timer.
+- **VRAM-safe chat** — if a model's server is running when you open its chat, Zoko57 stops it first (8 GB GPU can't hold the model twice), then restarts it on return.
 - **Settings** — effort (low/medium/high), context, threads, temperature, reasoning, color. `◂`/`▸` to change; saved to `~/.config/zoko57/config.toml`.
 - **Stats** — live GPU + VRAM/util/temp (nvidia-smi), running llama.cpp servers, model presence + size.
+- **Fast** — sizes read from fs metadata once at start (no `du`); only GPU/server probes run live.
 - **Two backends**:
   - `llama.cpp` — Qwen3.6 35B-A3B, Qwen3.5 4B. Auto-fit to 8 GB VRAM.
   - `transformers` — Inkling-2-Mini (base). Custom `inkling2_loop` arch; see note below.
