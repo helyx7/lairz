@@ -144,6 +144,10 @@ pub struct App {
     /// 0 = all models, i = i-th model of that month
     pub usage_model: usize,
     pub usage_cache: Vec<crate::usage::Entry>,
+    /// selected day in the usage calendar (1-based)
+    pub usage_day: u32,
+    /// tokens of the selected month's year
+    pub usage_year: u64,
 }
 
 /// What the active profile looks like: header title, generated block logo,
@@ -499,6 +503,8 @@ impl App {
             usage_month: String::new(),
             usage_model: 0,
             usage_cache: Vec::new(),
+            usage_day: 0,
+            usage_year: 0,
         }
     }
 
@@ -1358,22 +1364,62 @@ impl App {
 
     /// (Re)load the usage tab for `usage_month` (current month if empty).
     pub fn load_usage(&mut self) {
+        use crate::usage;
         if self.usage_month.is_empty() {
-            self.usage_month = crate::usage::month_of(crate::usage::now());
+            self.usage_month = usage::month_of(usage::now());
         }
-        self.usage_cache = crate::usage::load(&self.usage_month);
-        let n = crate::usage::by_model(&self.usage_cache).len();
+        self.usage_cache = usage::load(&self.usage_month);
+        let n = usage::by_model(&self.usage_cache).len();
         self.usage_model = self.usage_model.min(n);
+        let days = usage::days_in(&self.usage_month);
+        if self.usage_day == 0 {
+            self.usage_day = if self.usage_month == usage::month_of(usage::now()) { usage::day_of(usage::now()) } else { 1 };
+        }
+        self.usage_day = self.usage_day.clamp(1, days);
+        self.usage_year = usage::year_total(usage::ym(&self.usage_month).0);
     }
 
-    /// Step through history months (dir = -1 older, +1 newer).
+    /// Change month (dir = -1 older, +1 newer); never past the current month.
     pub fn usage_month_step(&mut self, dir: i32) {
-        let cur = crate::usage::month_of(crate::usage::now());
-        let all = crate::usage::months(&cur);
-        let i = all.iter().position(|m| *m == self.usage_month).unwrap_or(all.len() - 1) as i32;
-        let j = (i + dir).clamp(0, all.len() as i32 - 1) as usize;
-        self.usage_month = all[j].clone();
+        use crate::usage;
+        let next = usage::step_month(&self.usage_month, dir);
+        if next > usage::month_of(usage::now()) {
+            return;
+        }
+        self.usage_month = next;
         self.usage_model = 0;
+        self.load_usage();
+    }
+
+    /// Move the day cursor; walking off the month goes to the next/previous one.
+    pub fn usage_move_day(&mut self, delta: i32) {
+        use crate::usage;
+        let mut d = self.usage_day as i32 + delta;
+        if d < 1 {
+            let before = self.usage_month.clone();
+            self.usage_month_step(-1);
+            if self.usage_month == before {
+                return;
+            }
+            d += usage::days_in(&self.usage_month) as i32;
+        } else if d > usage::days_in(&self.usage_month) as i32 {
+            let overflow = d - usage::days_in(&self.usage_month) as i32;
+            let before = self.usage_month.clone();
+            self.usage_month_step(1);
+            if self.usage_month == before {
+                return;
+            }
+            d = overflow;
+        }
+        self.usage_day = d.max(1) as u32;
+        self.load_usage();
+    }
+
+    /// Jump to today.
+    pub fn usage_today(&mut self) {
+        use crate::usage;
+        self.usage_month = usage::month_of(usage::now());
+        self.usage_day = usage::day_of(usage::now());
         self.load_usage();
     }
 
@@ -1638,6 +1684,26 @@ mod tests {
         assert!(friendly_err("http://x: status code 503", 8080).contains("loading"));
         assert!(friendly_err("Connection Failed: Connect error: Connection refused (os error 111)", 8080).contains(":8080"));
         assert_eq!(friendly_err("weird", 1), "error: weird");
+    }
+
+    #[test]
+    fn usage_calendar_navigation() {
+        let mut a = app();
+        a.usage_month = "2026-10".into();
+        a.usage_day = 31;
+        a.load_usage();
+        a.usage_move_day(1); // off the end → next month, day 1
+        assert_eq!((a.usage_month.as_str(), a.usage_day), ("2026-11", 1));
+        a.usage_move_day(-7); // back a week → October 25
+        assert_eq!((a.usage_month.as_str(), a.usage_day), ("2026-10", 25));
+        a.usage_month_step(-1);
+        assert_eq!(a.usage_month, "2026-09");
+        assert!(a.usage_day <= 30);
+        // never past the current month
+        a.usage_today();
+        let cur = a.usage_month.clone();
+        a.usage_month_step(1);
+        assert_eq!(a.usage_month, cur);
     }
 
     #[test]

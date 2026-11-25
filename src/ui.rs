@@ -260,106 +260,198 @@ fn stats_tabs(app: &App) -> Line<'static> {
     ])
 }
 
-/// Usage tab: month history, per-model filter, daily bar chart on a grid,
-/// per-model totals.
+/// Text in the 4-row block font, rows in the theme ramp (big numbers).
+fn big_text(text: &str) -> Vec<Line<'static>> {
+    crate::font::render(text)
+        .into_iter()
+        .enumerate()
+        .map(|(i, r)| Line::from(Span::styled(r, Style::default().fg(th().ramp[i.min(4)]).add_modifier(Modifier::BOLD))))
+        .collect()
+}
+
+/// Text in a 2-row "medium" size: the block font squeezed with half blocks.
+fn medium_rows(text: &str) -> Vec<String> {
+    let rows = crate::font::render(text);
+    let filled = |r: &str| r.chars().map(|c| c != ' ').collect::<Vec<bool>>();
+    rows.chunks(2)
+        .map(|pair| {
+            let a = filled(&pair[0]);
+            let b = pair.get(1).map(|r| filled(r)).unwrap_or_else(|| vec![false; a.len()]);
+            a.iter()
+                .zip(b.iter())
+                .map(|(t, u)| match (t, u) {
+                    (true, true) => '█',
+                    (true, false) => '▀',
+                    (false, true) => '▄',
+                    _ => ' ',
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Heat color for level 1..=4: light (little use) → dark (a lot), in the theme.
+fn heat(level: usize) -> Color {
+    let t = (level.saturating_sub(1)) as f64 / 3.0;
+    crate::theme::rgb(crate::theme::lerp(th().top, th().bottom, t))
+}
+
+const WEEKDAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+
+/// Usage tab: month total in big digits, a calendar of colored dots
+/// (light = little, dark = a lot), the selected day's details, the month by
+/// model, and the year's total in medium size bottom-right.
 fn draw_usage(f: &mut Frame, area: Rect, app: &App) {
-    use crate::usage::{by_model, daily, days_in, nice_max, short};
-    let month = &app.usage_month;
+    use crate::usage::{self, by_model, daily, days_in, level, on_day, short, weekday};
+    let area = pad(area);
+    let month = app.usage_month.clone();
     let rows = by_model(&app.usage_cache);
     let filter: Option<&str> = if app.usage_model == 0 { None } else { rows.get(app.usage_model - 1).map(|r| r.0.as_str()) };
     let fname = filter.unwrap_or("all models").to_string();
-    let mut lines: Vec<Line> = vec![stats_tabs(app), Line::from("")];
-    lines.push(Line::from(vec![
-        Span::styled("  ◂ ", Style::default().fg(th().dim)),
-        Span::styled(month.clone(), Style::default().fg(WHITE).add_modifier(Modifier::BOLD)),
-        Span::styled(" ▸", Style::default().fg(th().dim)),
-        Span::styled("   model ", Style::default().fg(DIM)),
-        Span::styled(format!("◂ {fname} ▸"), Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
-        Span::styled("   (UTC)", Style::default().fg(DIM)),
-    ]));
-    let sel: Vec<&crate::usage::Entry> = app.usage_cache.iter().filter(|e| filter.is_none_or(|m| e.model == m)).collect();
-    let (req, p, c) = sel.iter().fold((0u64, 0u64, 0u64), |a, e| (a.0 + 1, a.1 + e.prompt, a.2 + e.completion));
-    let any_est = sel.iter().any(|e| e.est);
-    lines.push(Line::from(vec![
-        Span::styled(format!("  {req} answers  ·  prompt {}  ·  completion {}  ·  ", short(p), short(c)), Style::default().fg(FG)),
-        Span::styled(format!("total {}", short(p + c)), Style::default().fg(WHITE).add_modifier(Modifier::BOLD)),
-        Span::styled(if any_est { "   ≈ includes estimates" } else { "" }, Style::default().fg(DIM)),
-    ]));
-    lines.push(Line::from(""));
+    let data = daily(&app.usage_cache, &month, filter);
+    let month_total: u64 = data.iter().sum();
+    let answers = app.usage_cache.iter().filter(|e| filter.is_none_or(|m| e.model == m)).count();
+    let max = data.iter().copied().max().unwrap_or(0);
+    let now = usage::now();
+    let is_now = month == usage::month_of(now);
+    let today = if is_now { usage::day_of(now) } else { 0 };
 
-    // chart: one bar per day, grid lines at 25/50/75/100 %
-    let days = days_in(month) as usize;
-    let data = daily(&app.usage_cache, month, filter);
-    let max = nice_max(data.iter().copied().max().unwrap_or(0));
-    const H: usize = 8;
-    const EIGHTHS: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
-    let today = if *month == crate::usage::month_of(crate::usage::now()) { crate::usage::day_of(crate::usage::now()) as usize } else { 0 };
-    for row in (0..H).rev() {
-        let grid = (row + 1) % (H / 4) == 0; // rows 1,3,5,7 from the bottom → 25..100 %
-        let label = if grid { short(max * (row as u64 + 1) / H as u64) } else { String::new() };
-        let axis = if grid { '┤' } else { '│' };
-        let mut spans = vec![Span::styled(format!("  {label:>6} {axis}"), Style::default().fg(DIM))];
-        for (d, v) in data.iter().enumerate() {
-            let level = (*v as f64 / max as f64 * (H * 8) as f64).round() as i64;
-            let fill = (level - row as i64 * 8).clamp(0, 8) as usize;
-            let ch = if fill == 0 && grid { '┈' } else { EIGHTHS[fill] };
-            let style = if fill == 0 {
-                Style::default().fg(th().rule)
-            } else {
-                Style::default().fg(th().grad(H - 1 - row, H))
-            };
-            spans.push(Span::styled(ch.to_string(), style));
-            let gap = if grid { '┈' } else { ' ' };
-            spans.push(Span::styled(if d + 1 < days { gap.to_string() } else { String::new() }, Style::default().fg(th().rule)));
-        }
-        lines.push(Line::from(spans));
-    }
-    // x axis (▲ marks today) + day labels
-    let axis: String = (0..days * 2 - 1).map(|i| if today > 0 && i == (today - 1) * 2 { '▲' } else { '─' }).collect();
-    let (before, after) = match axis.char_indices().find(|(_, c)| *c == '▲') {
-        Some((i, _)) => (axis[..i].to_string(), axis[i + '▲'.len_utf8()..].to_string()),
-        None => (axis.clone(), String::new()),
-    };
-    lines.push(Line::from(vec![
-        Span::styled(format!("  {:>6} └{before}", 0), Style::default().fg(DIM)),
-        Span::styled(if today > 0 { "▲" } else { "" }, Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
-        Span::styled(after, Style::default().fg(DIM)),
-    ]));
-    let mut xl = String::new();
-    for d in 1..=days {
-        let lab = if d == 1 || d % 5 == 0 { d.to_string() } else { String::new() };
-        xl.push_str(&format!("{lab:<2}"));
-    }
-    lines.push(Line::from(Span::styled(format!("          {xl}"), Style::default().fg(DIM))));
-    lines.push(Line::from(""));
+    let outer = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(3), Constraint::Min(10)])
+        .split(area);
+    let head = vec![
+        stats_tabs(app),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled("  ◂ ", Style::default().fg(th().dim)),
+            Span::styled(usage::month_title(&month), Style::default().fg(WHITE).add_modifier(Modifier::BOLD)),
+            Span::styled(" ▸", Style::default().fg(th().dim)),
+            Span::styled("     model ", Style::default().fg(DIM)),
+            Span::styled(fname, Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
+            Span::styled(" (m)", Style::default().fg(DIM)),
+        ]),
+    ];
+    f.render_widget(Paragraph::new(head), outer[0]);
 
-    // per-model table
-    lines.push(Line::from(Span::styled(
-        format!("     {:<30} {:>7} {:>9} {:>11} {:>9}", "model", "answers", "prompt", "completion", "total"),
-        Style::default().fg(th().dim).add_modifier(Modifier::BOLD),
+    let cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Length(46), Constraint::Min(30)])
+        .split(outer[1]);
+
+    // ---- left: big total + calendar ----
+    let mut left: Vec<Line> = Vec::new();
+    left.push(Line::from(""));
+    for l in big_text(&short(month_total).to_uppercase()) {
+        let mut sp = vec![Span::raw("  ")];
+        sp.extend(l.spans);
+        left.push(Line::from(sp));
+    }
+    left.push(Line::from(Span::styled(
+        format!("  tokens in {}  ·  {answers} answers", usage::MONTH_NAMES[(usage::ym(&month).1 as usize).clamp(1, 12) - 1]),
+        Style::default().fg(DIM),
     )));
-    if rows.is_empty() {
-        lines.push(dim_line("     no answers recorded this month yet"));
+    if app.usage_cache.iter().any(|e| e.est) {
+        left.push(dim_line("  ≈ some answers estimated (server sent no counts)"));
     }
-    let all_on = app.usage_model == 0;
-    lines.push(Line::from(vec![
-        marker(all_on),
-        Span::styled(format!(" {:<30}", "all models"), row_style(all_on)),
-        Span::styled(format!(" {:>7} {:>9} {:>11} {:>9}", req_all(&rows), short(rows.iter().map(|r| r.2).sum()), short(rows.iter().map(|r| r.3).sum()), short(rows.iter().map(|r| r.2 + r.3).sum())), Style::default().fg(DIM)),
+    left.push(Line::from(""));
+    left.push(Line::from(Span::styled("   Mo  Tu  We  Th  Fr  Sa  Su", Style::default().fg(th().dim).add_modifier(Modifier::BOLD))));
+    let days = days_in(&month);
+    let first = weekday(&month, 1) as usize;
+    let mut cells: Vec<Option<u32>> = vec![None; first];
+    cells.extend((1..=days).map(Some));
+    for week in cells.chunks(7) {
+        let mut sp = vec![Span::raw("  ")];
+        for c in week {
+            match c {
+                None => sp.push(Span::raw("    ")),
+                Some(d) => {
+                    let v = data[*d as usize - 1];
+                    let lv = level(v, max);
+                    let future = today > 0 && *d > today;
+                    let (dot, col) = match (lv, future) {
+                        (_, true) => ("·", Color::Rgb(45, 45, 45)),
+                        (0, _) => ("·", Color::Rgb(85, 85, 85)),
+                        (l, _) => ("●", heat(l)),
+                    };
+                    let on = *d == app.usage_day;
+                    let br = Style::default().fg(WHITE).add_modifier(Modifier::BOLD);
+                    sp.push(Span::styled(if on { "[" } else { " " }, br));
+                    sp.push(Span::styled(dot, Style::default().fg(col).add_modifier(Modifier::BOLD)));
+                    sp.push(Span::styled(if on { "]" } else { " " }, br));
+                    sp.push(Span::raw(" "));
+                }
+            }
+        }
+        left.push(Line::from(sp));
+    }
+    left.push(Line::from(""));
+    let mut legend = vec![Span::styled("   less ", Style::default().fg(DIM))];
+    for l in 1..=4 {
+        legend.push(Span::styled("● ", Style::default().fg(heat(l))));
+    }
+    legend.push(Span::styled("more", Style::default().fg(DIM)));
+    left.push(Line::from(legend));
+    f.render_widget(Paragraph::new(left), cols[0]);
+
+    // ---- right: selected day + month by model ----
+    let mut right: Vec<Line> = vec![Line::from("")];
+    let d = app.usage_day;
+    let day_entries = on_day(&app.usage_cache, d, filter);
+    let (dp, dc) = day_entries.iter().fold((0, 0), |a, e| (a.0 + e.prompt, a.1 + e.completion));
+    let mn = usage::MONTH_NAMES[(usage::ym(&month).1 as usize).clamp(1, 12) - 1];
+    right.push(Line::from(vec![
+        Span::styled(format!("{} {d} {mn}", WEEKDAYS[weekday(&month, d) as usize]), Style::default().fg(WHITE).add_modifier(Modifier::BOLD)),
+        Span::styled(if d == today { "  · today" } else { "" }, Style::default().fg(th().accent)),
     ]));
-    for (i, (m, n, rp, rc, est)) in rows.iter().enumerate() {
-        let on = app.usage_model == i + 1;
-        let name: String = m.chars().take(30).collect();
-        lines.push(Line::from(vec![
-            marker(on),
-            Span::styled(format!(" {name:<30}"), row_style(on)),
-            Span::styled(format!(" {:>7} {:>9} {:>11} {:>9}", n, short(*rp), short(*rc), short(rp + rc)), Style::default().fg(if on { FG } else { DIM })),
-            Span::styled(if *est { " ≈" } else { "" }, Style::default().fg(DIM)),
+    right.push(Line::from(vec![
+        Span::styled(short(dp + dc), Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
+        Span::styled(format!(" tokens  ·  {} answers  ·  prompt {}  ·  completion {}", day_entries.len(), short(dp), short(dc)), Style::default().fg(DIM)),
+    ]));
+    let mut day_models = by_model(&day_entries.iter().map(|e| (*e).clone()).collect::<Vec<_>>());
+    day_models.truncate(4);
+    for (m, n, p, c, _) in &day_models {
+        let name: String = m.chars().take(28).collect();
+        right.push(Line::from(vec![
+            Span::styled(format!("  {name:<28}"), Style::default().fg(FG)),
+            Span::styled(format!(" {:>7}  {n} ans", short(p + c)), Style::default().fg(DIM)),
         ]));
     }
-    lines.push(Line::from(""));
-    lines.push(dim_line(&format!("     history: {}", crate::app::tilde(&crate::usage::dir()))));
-    f.render_widget(Paragraph::new(lines), pad(area));
+    if day_entries.is_empty() {
+        right.push(dim_line("  no answers that day"));
+    }
+    right.push(Line::from(""));
+    right.push(Line::from(Span::styled(format!("{mn} by model"), Style::default().fg(th().dim).add_modifier(Modifier::BOLD))));
+    if rows.is_empty() {
+        right.push(dim_line("  no answers recorded this month"));
+    }
+    for (i, (m, n, p, c, est)) in rows.iter().enumerate() {
+        let on = app.usage_model == i + 1;
+        let name: String = m.chars().take(28).collect();
+        right.push(Line::from(vec![
+            Span::styled(if on { "▌ " } else { "  " }, Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
+            Span::styled(format!("{name:<28}"), row_style(on)),
+            Span::styled(format!(" {:>7}  {n} ans{}", short(p + c), if *est { " ≈" } else { "" }), Style::default().fg(if on { FG } else { DIM })),
+        ]));
+    }
+    right.push(Line::from(""));
+    right.push(dim_line(&format!("history: {}", crate::app::tilde(&usage::dir()))));
+    f.render_widget(Paragraph::new(right), cols[1]);
+
+    // ---- bottom-right: the year's total, medium size ----
+    let year = usage::ym(&month).0;
+    let med = medium_rows(&short(app.usage_year).to_uppercase());
+    let w = med.iter().map(|r| r.chars().count()).max().unwrap_or(0) as u16;
+    let label = format!("{year} total");
+    let bw = w.max(label.len() as u16) + 2;
+    if area.width > bw + 50 && area.height > 14 {
+        let rect = Rect { x: area.x + area.width - bw, y: area.y + area.height - 3, width: bw, height: 3 };
+        let mut lines: Vec<Line> = vec![Line::from(Span::styled(format!("{label:>width$}", width = bw as usize - 1), Style::default().fg(DIM)))];
+        for (i, r) in med.into_iter().enumerate() {
+            lines.push(Line::from(Span::styled(format!("{r:>width$}", width = bw as usize - 1), Style::default().fg(th().ramp[(i * 2).min(4)]).add_modifier(Modifier::BOLD))));
+        }
+        f.render_widget(Paragraph::new(lines), rect);
+    }
 }
 
 fn req_all(rows: &[(String, u64, u64, u64, bool)]) -> u64 {
@@ -429,7 +521,7 @@ fn draw_help(f: &mut Frame, area: Rect, app: &App) {
     let txt = match app.screen {
         Screen::Menu => "  ↑↓ move   ⏎ chat   x start/stop   R restart   s settings   p profiles   t stats   ? keys   q quit",
         Screen::Settings => "  ↑↓ field   ◂▸ change   esc back   q quit",
-        Screen::Stats if app.stats_tab == 1 => "  tab system   ←→ month   ↑↓ model   r refresh   esc back   q quit",
+        Screen::Stats if app.stats_tab == 1 => "  tab system   ←→ day   ↑↓ week   [ ] month   m model   home today   esc back",
         Screen::Stats => "  tab usage   r refresh   esc back   q quit",
         _ => "",
     };
