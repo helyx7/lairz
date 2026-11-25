@@ -120,3 +120,40 @@ pub fn unit_ctl(action: &str, unit: &str) -> bool {
         .map(|s| s.success())
         .unwrap_or(false)
 }
+
+/// (busy, total) CPU jiffies from the first line of /proc/stat.
+pub fn cpu_times() -> Option<(u64, u64)> {
+    let s = std::fs::read_to_string("/proc/stat").ok()?;
+    parse_cpu_line(s.lines().next()?)
+}
+
+/// "cpu  user nice system idle iowait irq softirq steal …" → (busy, total).
+pub fn parse_cpu_line(line: &str) -> Option<(u64, u64)> {
+    let v: Vec<u64> = line.split_whitespace().skip(1).filter_map(|x| x.parse().ok()).collect();
+    if v.len() < 4 {
+        return None;
+    }
+    let total: u64 = v.iter().take(8).sum();
+    let idle = v[3] + v.get(4).copied().unwrap_or(0); // idle + iowait
+    Some((total - idle, total))
+}
+
+/// CPU % between two samples.
+pub fn cpu_percent(prev: (u64, u64), now: (u64, u64)) -> f64 {
+    let (db, dt) = (now.0.saturating_sub(prev.0), now.1.saturating_sub(prev.1));
+    if dt == 0 { 0.0 } else { (db as f64 / dt as f64 * 100.0).clamp(0.0, 100.0) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cpu_math() {
+        let a = parse_cpu_line("cpu  100 0 100 700 100 0 0 0 0 0").unwrap();
+        assert_eq!(a, (200, 1000));
+        let b = parse_cpu_line("cpu  200 0 200 1300 100 0 0 0 0 0").unwrap();
+        assert_eq!(cpu_percent(a, b), 25.0);
+        assert!(parse_cpu_line("cpu 1 2").is_none());
+        assert!(cpu_times().is_some()); // Linux
+    }
+}
