@@ -26,6 +26,20 @@ pub enum Role {
 pub struct Msg {
     pub role: Role,
     pub text: String,
+    /// user message sent in plan mode
+    pub plan: bool,
+    /// assistant reasoning text (shown as a preview, then collapsed)
+    pub thinking: String,
+    /// when the reasoning phase ended, how long it took (ms)
+    pub think_ms: Option<u128>,
+    /// when this message started (assistant: request time)
+    pub started: std::time::Instant,
+}
+
+impl Msg {
+    pub fn new(role: Role, text: impl Into<String>) -> Msg {
+        Msg { role, text: text.into(), plan: false, thinking: String::new(), think_ms: None, started: std::time::Instant::now() }
+    }
 }
 
 pub struct StatsCache {
@@ -109,6 +123,8 @@ pub struct App {
     pub blink_epoch: std::time::Instant,
     /// first Esc while the model answers; a second one within ESC_WINDOW_MS stops it
     pub esc_at: Option<std::time::Instant>,
+    /// plan / build
+    pub mode: ChatMode,
 }
 
 /// What the active profile looks like: header title, generated block logo,
@@ -141,6 +157,35 @@ pub fn trailing_digits(title: &str) -> usize {
     let d = title.chars().rev().take_while(|c| c.is_ascii_digit()).count();
     if d == title.chars().count() { 0 } else { d }
 }
+
+/// Chat mode (Shift+Tab cycles), like Claude Code / opencode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChatMode {
+    /// normal answers
+    Build,
+    /// the model is asked for a step-by-step plan instead of the final result
+    Plan,
+}
+
+impl ChatMode {
+    pub fn next(self) -> ChatMode {
+        match self {
+            ChatMode::Build => ChatMode::Plan,
+            ChatMode::Plan => ChatMode::Build,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            ChatMode::Build => "build",
+            ChatMode::Plan => "plan",
+        }
+    }
+}
+
+/// System note sent with every request made in plan mode.
+pub const PLAN_NOTE: &str = "You are in PLAN mode. Think the request through, then answer with a clear, \
+numbered, step-by-step plan: the goal, the steps, the choices to make and the risks. Do not write the \
+final code or the full final answer yet; the user will switch to build mode to carry the plan out.";
 
 /// Deleted input text that fades out where it was (delete animation).
 #[derive(Clone, Debug)]
@@ -223,6 +268,8 @@ pub const COMMANDS: &[Command] = &[
     Command { name: "/clear", aliases: &["/new"], args: "", desc: "clear the conversation" },
     Command { name: "/menu", aliases: &["/home", "/back"], args: "", desc: "back to the main menu" },
     Command { name: "/model", aliases: &["/models"], args: "[n|name]", desc: "switch model (no arg: list)" },
+    Command { name: "/plan", aliases: &[], args: "", desc: "plan mode (step-by-step plans)" },
+    Command { name: "/build", aliases: &[], args: "", desc: "build mode (normal answers)" },
     Command { name: "/copy", aliases: &[], args: "", desc: "copy the last answer" },
     Command { name: "/retry", aliases: &[], args: "", desc: "ask the last question again" },
     Command { name: "/undo", aliases: &[], args: "", desc: "remove the last exchange" },
@@ -401,6 +448,7 @@ impl App {
             edit_file: None,
             blink_epoch: std::time::Instant::now(),
             esc_at: None,
+            mode: ChatMode::Build,
         }
     }
 
@@ -435,10 +483,7 @@ impl App {
                 stats::unit_ctl("start", u);
             }
         }
-        self.msgs.push(Msg {
-            role: Role::System,
-            text: String::new(), // welcome marker; renderer shows the logo
-        });
+        self.msgs.push(Msg::new(Role::System, String::new())); // welcome marker; renderer shows the logo
         self.screen = Screen::Chat;
     }
 
@@ -454,11 +499,16 @@ impl App {
         self.input.clear();
         self.scroll_top = None; // jump back to the bottom on send
         self.ph_idx = self.ph_idx.wrapping_add(1); // rotate placeholder for next empty input
-        self.msgs.push(Msg { role: Role::User, text: text.clone() });
-        self.msgs.push(Msg { role: Role::Assistant, text: String::new() });
+        let mut um = Msg::new(Role::User, text.clone());
+        um.plan = self.mode == ChatMode::Plan;
+        self.msgs.push(um);
+        self.msgs.push(Msg::new(Role::Assistant, String::new()));
 
         // build OpenAI messages from history (skip system markers)
         let mut arr: Vec<serde_json::Value> = Vec::new();
+        if self.mode == ChatMode::Plan {
+            arr.push(serde_json::json!({"role": "system", "content": PLAN_NOTE}));
+        }
         for m in &self.msgs {
             let role = match m.role {
                 Role::User => "user",
@@ -506,10 +556,7 @@ impl App {
                     }
                     stream::Ev::Err(e) => {
                         let port = self.models.get(self.chat_model).map_or(0, |m| m.port);
-                        self.msgs.push(Msg {
-                            role: Role::System,
-                            text: friendly_err(&e, port),
-                        });
+                        self.msgs.push(Msg::new(Role::System, friendly_err(&e, port)));
                         done = true;
                         break;
                     }
@@ -535,7 +582,7 @@ impl App {
             }
             "/clear" => {
                 self.msgs.clear();
-                self.msgs.push(Msg { role: Role::System, text: String::new() });
+                self.msgs.push(Msg::new(Role::System, String::new()));
                 self.scroll_top = None;
                 self.sel = None;
                 self.ph_idx = self.ph_idx.wrapping_add(1);
@@ -551,6 +598,14 @@ impl App {
             }
             "/keys" => {
                 self.help_open = true;
+            }
+            "/plan" => {
+                self.mode = ChatMode::Plan;
+                self.toast("✓ plan mode");
+            }
+            "/build" => {
+                self.mode = ChatMode::Build;
+                self.toast("✓ build mode");
             }
             "/profile" => {
                 if arg.is_empty() {
@@ -729,7 +784,7 @@ impl App {
     }
 
     fn sys(&mut self, text: String) {
-        self.msgs.push(Msg { role: Role::System, text });
+        self.msgs.push(Msg::new(Role::System, text));
         self.scroll_top = None; // show the new system line
     }
 
@@ -926,6 +981,13 @@ impl App {
         if !gone.is_empty() {
             self.ghost_add(i, &gone, true);
         }
+    }
+
+    /// Shift+Tab: next chat mode.
+    pub fn cycle_mode(&mut self) {
+        self.mode = self.mode.next();
+        let m = self.mode.name();
+        self.toast(format!("✓ {m} mode"));
     }
 
     /// Waiting for the second Esc?
@@ -1214,8 +1276,8 @@ mod tests {
     }
 
     fn turn(a: &mut App, q: &str, ans: &str) {
-        a.msgs.push(Msg { role: Role::User, text: q.into() });
-        a.msgs.push(Msg { role: Role::Assistant, text: ans.into() });
+        a.msgs.push(Msg::new(Role::User, q));
+        a.msgs.push(Msg::new(Role::Assistant, ans));
     }
 
     #[test]
@@ -1378,6 +1440,24 @@ mod tests {
         assert!(friendly_err("http://x: status code 503", 8080).contains("loading"));
         assert!(friendly_err("Connection Failed: Connect error: Connection refused (os error 111)", 8080).contains(":8080"));
         assert_eq!(friendly_err("weird", 1), "error: weird");
+    }
+
+    #[test]
+    fn plan_mode_tags_and_cycles() {
+        let mut a = app();
+        assert_eq!(a.mode, ChatMode::Build);
+        a.cycle_mode();
+        assert_eq!(a.mode, ChatMode::Plan);
+        a.input = "how?".into();
+        a.send();
+        let n = a.msgs.len();
+        assert!(a.msgs[n - 2].plan);
+        a.stop_stream();
+        a.chat_command("/build");
+        assert_eq!(a.mode, ChatMode::Build);
+        a.cycle_mode();
+        a.cycle_mode();
+        assert_eq!(a.mode, ChatMode::Build);
     }
 
     #[test]
