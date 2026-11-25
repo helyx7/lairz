@@ -1004,13 +1004,18 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
             Span::styled("esc esc", Style::default().fg(FG)),
             Span::styled(" to interrupt  ", Style::default().fg(DIM)),
         ])
+    } else if app.esc_armed() {
+        Line::from(vec![
+            Span::styled("esc", Style::default().fg(WHITE).add_modifier(Modifier::BOLD)),
+            Span::styled(" again for the menu  ", Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
+        ])
     } else {
         Line::from(vec![
             Span::styled("/", Style::default().fg(FG)),
             Span::styled(" commands  ·  ", Style::default().fg(DIM)),
             Span::styled("⇧⇥", Style::default().fg(FG)),
             Span::styled(" mode  ·  ", Style::default().fg(DIM)),
-            Span::styled("esc", Style::default().fg(FG)),
+            Span::styled("esc esc", Style::default().fg(FG)),
             Span::styled(" menu  ", Style::default().fg(DIM)),
         ])
     };
@@ -1207,39 +1212,20 @@ fn assistant_lines(app: &App, msg: &crate::app::Msg, live: bool, w: usize) -> Ve
     out
 }
 
-/// Dissolve delete animation for the ghost text at progress t (0..1):
-/// each deleted letter breaks into blocks ▓ → ▒ → ░ and crumbles away while
-/// fading. Letters start at slightly different moments (a fixed per-letter
-/// jitter) so it looks like crumbling, and finished letters at the far end
-/// drop off so the text after the cursor slides back smoothly.
+/// "Slide into cursor" delete animation (sober): no ghost letters, only
+/// the gap they leave, which closes one column at a time on an ease-out
+/// curve, so the text after the cursor glides back into place.
 fn ghost_spans(text: &str, t: f64) -> Vec<Span<'static>> {
-    let chars: Vec<char> = text.chars().collect();
-    let n = chars.len();
+    let n = unicode_width::UnicodeWidthStr::width(text);
     if n == 0 || t >= 1.0 {
         return Vec::new();
     }
-    // stable pseudo-random jitter per letter (0..0.3)
-    let jitter = |i: usize| ((i.wrapping_mul(2654435761) >> 7) % 100) as f64 / 100.0 * 0.3;
-    let stage = |i: usize| -> (char, f64) {
-        let local = ((t - jitter(i)) / 0.7).clamp(0.0, 1.0);
-        let g = match local {
-            x if x < 0.12 => chars[i],
-            x if x < 0.38 => '▓',
-            x if x < 0.62 => '▒',
-            x if x < 0.86 => '░',
-            _ => ' ',
-        };
-        (g, local)
-    };
-    let mut cells: Vec<(char, f64)> = (0..n).map(stage).collect();
-    // gone letters at the end drop off (text after the cursor slides back)
-    while cells.last().is_some_and(|c| c.0 == ' ') {
-        cells.pop();
+    let ease = 1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3);
+    let gap = ((n as f64) * (1.0 - ease)).ceil() as usize;
+    if gap == 0 {
+        return Vec::new();
     }
-    cells
-        .into_iter()
-        .map(|(c, local)| Span::styled(c.to_string(), Style::default().fg(th().fade(local))))
-        .collect()
+    vec![Span::raw(" ".repeat(gap))]
 }
 
 /// First part of `s` that fits in `w` columns.
@@ -1337,11 +1323,11 @@ mod tests {
         assert_eq!(tail_fit("日本語", 4), "本語");
         assert_eq!(head_fit("abcdef", 3), "abc");
         assert_eq!(head_fit("日本語", 5), "日本");
-        // dissolve: letters at start, blocks midway, gone at the end
-        let txt = |v: Vec<Span>| v.iter().map(|s| s.content.to_string()).collect::<String>();
-        assert_eq!(txt(ghost_spans("abcd", 0.0)), "abcd");
-        assert!(txt(ghost_spans("abcd", 0.45)).chars().any(|c| "▓▒░".contains(c)));
-        assert!(ghost_spans("abcd", 0.99).len() < 4);
-        assert!(ghost_spans("abcd", 1.0).is_empty());
+        // slide: the gap starts as wide as the deleted text and closes
+        let gap = |t| ghost_spans("abcd", t).iter().map(|s| s.content.chars().count()).sum::<usize>();
+        assert_eq!(gap(0.0), 4);
+        assert!(gap(0.5) < 4 && gap(0.5) > 0);
+        assert_eq!(gap(1.0), 0);
+        assert!(ghost_spans("abcd", 0.3).iter().all(|s| s.content.trim().is_empty()));
     }
 }
