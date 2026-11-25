@@ -9,7 +9,7 @@
 </pre>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-1.5.1.0-ee2c2c">
+  <img alt="version" src="https://img.shields.io/badge/version-1.6.0.0-ee2c2c">
   <img alt="rust" src="https://img.shields.io/badge/rust-%E2%89%A51.88-ee2c2c?logo=rust&logoColor=white">
   <img alt="tui" src="https://img.shields.io/badge/TUI-ratatui-8c1818">
   <img alt="platform" src="https://img.shields.io/badge/linux-CachyOS%20%C2%B7%20Arch%20%C2%B7%20Fedora%20%C2%B7%20Debian%20%C2%B7%20NixOS-111111?logo=linux&logoColor=white">
@@ -58,7 +58,7 @@ The author's own profile (ZOKO57, Blood theme, skull):
 - **Menu** — live `●`/`○` per model (server up/down), port, real on-disk size. `⏎` or `1`–`9` to chat.
 - **Full-screen chat** — streams from the model's llama.cpp server (OpenAI API). Scrollable transcript with auto-follow, input history, safe multi-line paste, slash commands with a popup (`/copy`, `/retry`, `/undo`, `/export`, `/status`, `/menu`…).
 - **Server control** — `x` start/stop, `R` restart (systemd `--user` units).
-- **Settings** — effort, context, threads, temperature, reasoning, color, wheel scroll speed, update check, think preview. Screen + in-chat popup.
+- **Settings** — effort, context, threads, temperature, reasoning, color, wheel scroll speed, update check, think preview, art size. Screen + in-chat popup.
 - **Stats** — *system*: GPU VRAM/util/temp (nvidia-smi), running servers, model presence + size; *usage*: token history per month with a daily bar chart on a grid, per-model totals and filter.
 - **Profiles + setup** — up to 3 profiles, each with its own generated logo, gradient theme, art (20 built-in or your own text/image) and model list; first-run setup wizard.
 - **Popups** — keys (`F1`), settings (`/settings`), update available (on start), copy toast.

@@ -30,6 +30,8 @@ pub struct Config {
     pub setup_done: bool,
     /// live thinking preview while the model reasons: mini | medium | off
     pub think_preview: String,
+    /// art next to the logo: compact (close to the logo height) | large
+    pub art_size: String,
 }
 
 impl Default for Config {
@@ -49,6 +51,7 @@ impl Default for Config {
             alias: String::new(),
             setup_done: false,
             think_preview: "mini".into(),
+            art_size: "compact".into(),
         }
     }
 }

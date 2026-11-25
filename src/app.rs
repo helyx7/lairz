@@ -165,7 +165,7 @@ impl Look {
             title: "Z0K057".into(),
             title_white: 2,
             logo: crate::font::render("ZOKO 57"),
-            art: crate::art::by_id("skull"),
+            art: crate::art::sized("skull", crate::art::by_id("skull")),
             theme: crate::theme::Theme::blood(),
         }
     }
@@ -294,7 +294,7 @@ pub const PLACEHOLDERS: &[&str] = &[
     "/clear to reset chat",
 ];
 
-pub const SETTINGS_FIELDS: usize = 9;
+pub const SETTINGS_FIELDS: usize = 10;
 
 /// A slash command: canonical name, aliases, argument hint, description.
 pub struct Command {
@@ -376,6 +376,7 @@ impl App {
     /// (Re)load everything that belongs to the active profile: settings,
     /// models (+ sizes, running state) and look; applies the theme.
     pub fn load_profile(&mut self) {
+        crate::art::set_compact(self.cfg.art_size != "large");
         let slug = self.cfg.profile.clone();
         let p = crate::profile::load(&slug).unwrap_or_default();
         p.settings.apply(&mut self.cfg);
@@ -1427,6 +1428,13 @@ impl App {
             }
             7 => cycle(&mut self.cfg.update_check, &["on", "off"], dir),
             8 => cycle(&mut self.cfg.think_preview, &["mini", "medium", "off"], dir),
+            9 => {
+                cycle(&mut self.cfg.art_size, &["compact", "large"], dir);
+                crate::art::set_compact(self.cfg.art_size != "large");
+                if let Some(p) = crate::profile::load(&self.cfg.profile) {
+                    self.look = p.look();
+                }
+            }
             _ => {}
         }
         self.cfg.save();
