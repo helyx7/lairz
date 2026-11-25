@@ -270,6 +270,12 @@ fn draw_help(f: &mut Frame, area: Rect, app: &App) {
         Screen::Stats => "  r refresh   esc back   q quit",
         Screen::Chat => "",
     };
+    // narrow terminal: drop the verbose labels so the whole line fits
+    let txt = if app.screen == Screen::Menu && (area.width as usize) < txt.chars().count() + 2 {
+        "  ↑↓ ⏎ chat  x srv  R  s set  t stats  ? keys  q quit"
+    } else {
+        txt
+    };
     let mut spans = vec![Span::styled(txt, Style::default().fg(DIM))];
     if !app.status.is_empty() {
         spans.push(Span::styled(
@@ -448,37 +454,53 @@ fn logo_color(row: usize, total: usize) -> Color {
     Color::Rgb(r, g, b)
 }
 
-fn wrap(s: &str, w: usize) -> Vec<String> {
+/// Word-wrap to `w` terminal columns (display width, so CJK/emoji count as 2).
+/// Words longer than a line are hard-split. Keeps explicit newlines.
+pub fn wrap(s: &str, w: usize) -> Vec<String> {
+    use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
     if w == 0 {
         return vec![s.to_string()];
     }
     let mut out = Vec::new();
     for para in s.split('\n') {
         let mut line = String::new();
+        let mut lw = 0usize; // display width of `line`
         for word in para.split(' ') {
-            if word.chars().count() > w {
-                if !line.is_empty() {
-                    out.push(std::mem::take(&mut line));
-                }
-                let mut chunk = String::new();
-                for c in word.chars() {
-                    if chunk.chars().count() == w {
-                        out.push(std::mem::take(&mut chunk));
+            let ww = word.width();
+            if ww > w {
+                // hard-split an over-long word, continuing on the current line
+                if lw > 0 {
+                    if lw + 1 < w {
+                        line.push(' ');
+                        lw += 1;
+                    } else {
+                        out.push(std::mem::take(&mut line));
+                        lw = 0;
                     }
-                    chunk.push(c);
                 }
-                line = chunk;
+                for c in word.chars() {
+                    let cw = c.width().unwrap_or(0);
+                    if lw + cw > w {
+                        out.push(std::mem::take(&mut line));
+                        lw = 0;
+                    }
+                    line.push(c);
+                    lw += cw;
+                }
                 continue;
             }
-            let add = if line.is_empty() { word.len() } else { line.len() + 1 + word.len() };
-            if add > w {
+            let add = if lw == 0 { ww } else { lw + 1 + ww };
+            if add > w && lw > 0 {
                 out.push(std::mem::take(&mut line));
-                line = word.to_string();
+                line.push_str(word);
+                lw = ww;
             } else {
-                if !line.is_empty() {
+                if lw > 0 || !line.is_empty() {
                     line.push(' ');
+                    lw += 1;
                 }
                 line.push_str(word);
+                lw += ww;
             }
         }
         out.push(line);
@@ -628,7 +650,10 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
     } else {
         Line::from(vec![
             Span::styled(" ❯ ", Style::default().fg(RED).add_modifier(Modifier::BOLD)),
-            Span::styled(app.input.clone(), Style::default().fg(WHITE)),
+            Span::styled(
+                tail_fit(&app.input, (chunks[2].width as usize).saturating_sub(6)),
+                Style::default().fg(WHITE),
+            ),
             Span::styled("▌", Style::default().fg(RED_DIM)),
         ])
     };
@@ -649,6 +674,22 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
         );
     }
     f.render_widget(Paragraph::new(input_line).block(input_block), chunks[2]);
+}
+
+/// Last part of `s` that fits in `w` columns (long input scrolls left).
+pub fn tail_fit(s: &str, w: usize) -> String {
+    use unicode_width::UnicodeWidthChar;
+    let mut out: Vec<char> = Vec::new();
+    let mut used = 0;
+    for c in s.chars().rev() {
+        let cw = c.width().unwrap_or(0);
+        if used + cw > w {
+            break;
+        }
+        used += cw;
+        out.push(c);
+    }
+    out.into_iter().rev().collect()
 }
 
 /// A small horizontal meter: filled red, empty dim.
@@ -693,5 +734,44 @@ fn pad(area: Rect) -> Rect {
         y: area.y,
         width: area.width.saturating_sub(2),
         height: area.height,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use unicode_width::UnicodeWidthStr;
+
+    #[test]
+    fn wrap_ascii() {
+        assert_eq!(wrap("hello world foo", 11), vec!["hello world", "foo"]);
+        assert_eq!(wrap("a\nb", 10), vec!["a", "b"]);
+        assert_eq!(wrap("", 10), vec![""]);
+    }
+
+    #[test]
+    fn wrap_never_exceeds_width() {
+        let texts = ["héllo wörld ça va très bien merci", "日本語のテキストはとても長いです 本当に", "emoji 🙂🙂🙂🙂🙂 test", "averyveryverylongwordwithoutspaces here"];
+        for t in texts {
+            for w in [4, 7, 10, 13] {
+                for l in wrap(t, w) {
+                    assert!(l.width() <= w, "{l:?} wider than {w}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wrap_keeps_text() {
+        let t = "word1 word2 word3 averyveryverylongword end";
+        let joined: String = wrap(t, 8).concat().replace(' ', "");
+        assert_eq!(joined, t.replace(' ', ""));
+    }
+
+    #[test]
+    fn tail_fit_works() {
+        assert_eq!(tail_fit("abcdef", 3), "def");
+        assert_eq!(tail_fit("ab", 5), "ab");
+        assert_eq!(tail_fit("日本語", 4), "本語");
     }
 }
