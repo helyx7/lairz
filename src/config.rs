@@ -28,6 +28,8 @@ pub struct Config {
     pub alias: String,
     /// first-run setup finished
     pub setup_done: bool,
+    /// live thinking preview while the model reasons: mini | medium | off
+    pub think_preview: String,
 }
 
 impl Default for Config {
@@ -46,6 +48,7 @@ impl Default for Config {
             profile: String::new(),
             alias: String::new(),
             setup_done: false,
+            think_preview: "mini".into(),
         }
     }
 }

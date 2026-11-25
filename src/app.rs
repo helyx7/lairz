@@ -127,6 +127,12 @@ pub struct App {
     pub mode: ChatMode,
     /// centered picker over the chat (/model, /effort, /profile, /export)
     pub picker: Option<Picker>,
+    /// Ctrl-O: show the full thinking of every answer
+    pub show_thinking: bool,
+    /// animation clock (spinner frames)
+    pub anim_epoch: std::time::Instant,
+    /// token counts of the answer being streamed (from the server)
+    pub usage_now: Option<(u64, u64)>,
 }
 
 /// What the active profile looks like: header title, generated block logo,
@@ -223,7 +229,7 @@ pub struct Ghost {
 }
 
 /// Delete fade-out length.
-pub const FADE_MS: u128 = 420;
+pub const FADE_MS: u128 = 480;
 /// Cursor blink half-period.
 pub const BLINK_MS: u128 = 530;
 /// Two Esc presses within this window interrupt the answer.
@@ -277,7 +283,7 @@ pub const PLACEHOLDERS: &[&str] = &[
     "/clear to reset chat",
 ];
 
-pub const SETTINGS_FIELDS: usize = 8;
+pub const SETTINGS_FIELDS: usize = 9;
 
 /// A slash command: canonical name, aliases, argument hint, description.
 pub struct Command {
@@ -485,6 +491,9 @@ impl App {
             esc_at: None,
             mode: ChatMode::Build,
             picker: None,
+            show_thinking: false,
+            anim_epoch: std::time::Instant::now(),
+            usage_now: None,
         }
     }
 
@@ -561,6 +570,7 @@ impl App {
             "model": model.name,
             "messages": arr,
             "stream": true,
+            "stream_options": {"include_usage": true},
             "temperature": self.cfg.temp,
         })
         .to_string();
@@ -578,14 +588,20 @@ impl App {
                     stream::Ev::Token(t) => {
                         self.thinking = false;
                         if let Some(last) = self.msgs.last_mut() {
+                            // first answer token ends the thinking phase
+                            if !last.thinking.is_empty() && last.think_ms.is_none() {
+                                last.think_ms = Some(last.started.elapsed().as_millis());
+                            }
                             last.text.push_str(&t);
                         }
                     }
-                    stream::Ev::Thinking => {
-                        // only an indicator; the reasoning text is not shown
-                        let empty = self.msgs.last().is_some_and(|m| m.text.is_empty());
-                        self.thinking = empty;
+                    stream::Ev::Thinking(t) => {
+                        if let Some(last) = self.msgs.last_mut() {
+                            last.thinking.push_str(&t);
+                            self.thinking = last.text.is_empty();
+                        }
                     }
+                    stream::Ev::Usage(p, c) => self.usage_now = Some((p, c)),
                     stream::Ev::Done => {
                         done = true;
                         break;
@@ -600,9 +616,7 @@ impl App {
             }
         }
         if done {
-            self.streaming = false;
-            self.thinking = false;
-            self.rx = None;
+            self.finish_answer();
         }
     }
 
@@ -1099,6 +1113,20 @@ impl App {
         self.toast(format!("✓ {m} mode"));
     }
 
+    /// The answer ended (done, error or interrupt): close the thinking
+    /// phase and reset the stream state.
+    fn finish_answer(&mut self) {
+        if let Some(m) = self.msgs.iter_mut().rev().find(|m| m.role == Role::Assistant) {
+            if !m.thinking.is_empty() && m.think_ms.is_none() {
+                m.think_ms = Some(m.started.elapsed().as_millis());
+            }
+        }
+        self.streaming = false;
+        self.thinking = false;
+        self.rx = None;
+        self.usage_now = None;
+    }
+
     /// Waiting for the second Esc?
     pub fn esc_armed(&self) -> bool {
         self.esc_at.is_some_and(|t| t.elapsed().as_millis() < ESC_WINDOW_MS)
@@ -1123,9 +1151,7 @@ impl App {
         if !self.streaming {
             return;
         }
-        self.rx = None;
-        self.streaming = false;
-        self.thinking = false;
+        self.finish_answer();
         self.sys("interrupted".into());
     }
 
@@ -1346,6 +1372,7 @@ impl App {
                 self.cfg.scroll_lines = v.clamp(1, 10) as u32;
             }
             7 => cycle(&mut self.cfg.update_check, &["on", "off"], dir),
+            8 => cycle(&mut self.cfg.think_preview, &["mini", "medium", "off"], dir),
             _ => {}
         }
         self.cfg.save();
@@ -1549,6 +1576,30 @@ mod tests {
         assert!(friendly_err("http://x: status code 503", 8080).contains("loading"));
         assert!(friendly_err("Connection Failed: Connect error: Connection refused (os error 111)", 8080).contains(":8080"));
         assert_eq!(friendly_err("weird", 1), "error: weird");
+    }
+
+    #[test]
+    fn thinking_is_kept_and_timed() {
+        let mut a = app();
+        a.input = "q".into();
+        a.send();
+        a.rx = None; // feed events by hand
+        let (tx, rx) = std::sync::mpsc::channel();
+        a.rx = Some(rx);
+        tx.send(stream::Ev::Thinking("hmm ".into())).unwrap();
+        tx.send(stream::Ev::Thinking("ok".into())).unwrap();
+        a.drain_stream();
+        assert!(a.thinking);
+        tx.send(stream::Ev::Token("Hi".into())).unwrap();
+        tx.send(stream::Ev::Usage(19, 4)).unwrap();
+        a.drain_stream();
+        assert!(!a.thinking);
+        assert_eq!(a.usage_now, Some((19, 4)));
+        tx.send(stream::Ev::Done).unwrap();
+        a.drain_stream();
+        let m = a.msgs.last().unwrap();
+        assert_eq!((m.thinking.as_str(), m.text.as_str()), ("hmm ok", "Hi"));
+        assert!(m.think_ms.is_some() && !a.streaming);
     }
 
     #[test]

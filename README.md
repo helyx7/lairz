@@ -9,7 +9,7 @@
 </pre>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-1.3.0.0-ee2c2c">
+  <img alt="version" src="https://img.shields.io/badge/version-1.4.0.0-ee2c2c">
   <img alt="rust" src="https://img.shields.io/badge/rust-%E2%89%A51.88-ee2c2c?logo=rust&logoColor=white">
   <img alt="tui" src="https://img.shields.io/badge/TUI-ratatui-8c1818">
   <img alt="platform" src="https://img.shields.io/badge/linux-CachyOS%20%C2%B7%20Arch%20%C2%B7%20Fedora%20%C2%B7%20Debian%20%C2%B7%20NixOS-111111?logo=linux&logoColor=white">
@@ -58,7 +58,7 @@ The author's own profile (ZOKO57, Blood theme, skull):
 - **Menu** — live `●`/`○` per model (server up/down), port, real on-disk size. `⏎` or `1`–`9` to chat.
 - **Full-screen chat** — streams from the model's llama.cpp server (OpenAI API). Scrollable transcript with auto-follow, input history, safe multi-line paste, slash commands with a popup (`/copy`, `/retry`, `/undo`, `/export`, `/status`, `/menu`…).
 - **Server control** — `x` start/stop, `R` restart (systemd `--user` units).
-- **Settings** — effort, context, threads, temperature, reasoning, color, wheel scroll speed, update check. Screen + in-chat popup.
+- **Settings** — effort, context, threads, temperature, reasoning, color, wheel scroll speed, update check, think preview. Screen + in-chat popup.
 - **Stats** — GPU VRAM/util/temp (nvidia-smi), running servers, model presence + size.
 - **Profiles + setup** — up to 3 profiles, each with its own generated logo, gradient theme, art (20 built-in or your own text/image) and model list; first-run setup wizard.
 - **Popups** — keys (`F1`), settings (`/settings`), update available (on start), copy toast.
@@ -157,9 +157,9 @@ Type `/` and a **command popup** opens above the input (like opencode / Claude C
 | `/skills` | (stub) |
 | `/exit` (`/quit`), `esc` | leave chat (back to menu) |
 
-The input cursor blinks (solid while you type); deleted text fades out from bright to dark red. A clean line under the input shows the full model name, backend and effort.
+The input cursor blinks (solid while you type); deleted text dissolves into ▓ ▒ ░ blocks and crumbles away. A clean line under the input shows the full model name, backend and effort.
 
-While the model reasons the header shows `▍thinking…` (reasoning text is not displayed), then `▍streaming`. Press `esc` twice (within 3 s) to interrupt an answer; the hint sits bottom-right. Errors are explained: server not running (`x` in the menu starts it), still loading, or timed out.
+While the model reasons, a rotating, bouncing **✕** spins next to the answer with a live preview of its thinking (`mini` = 2 lines, `medium` = 5, or `off`: **think preview** in settings). When the answer starts, the thinking collapses to one line — `✕ thought for 12s` — and `Ctrl-O` expands/collapses the full thinking of every answer. While writing, the ✕ keeps spinning under the text. Press `esc` twice (within 3 s) to interrupt an answer; the hint sits bottom-right. Errors are explained: server not running (`x` in the menu starts it), still loading, or timed out.
 
 Commands that take an argument still accept it (`/model 2`, `/effort high`); used without one they open a **picker popup** in the middle of the screen with the chat faded behind it (`↑↓` or number keys, `⏎`, `esc`).
 
@@ -189,6 +189,7 @@ The logo and model name always open the transcript: scroll up (or `Home`) to see
 | | `←` `→` · `Ctrl-A` `Ctrl-E` | move cursor · line start / end |
 | | `Del` · `Ctrl-W` · `Ctrl-U` | delete forward · delete word · clear input |
 | | `esc` `esc` (while answering, within 3 s) | interrupt the answer |
+| | `Ctrl-O` | expand / collapse thinking |
 | | mouse drag | select + copy |
 | | mouse wheel | scroll (lines per tick in settings) |
 | | `PgUp` / `PgDn` | scroll a page |
