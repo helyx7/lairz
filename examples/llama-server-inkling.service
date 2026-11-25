@@ -1,0 +1,19 @@
+# Example systemd --user unit for Inkling-2-Mini (Unsloth GGUF) on an 8 GB GPU.
+# Model: unsloth/Inkling-2-Mini-GGUF, file Mainline_Support/Inkling-2-Mini-UD-Q4_K_M.gguf_file
+#        (rename it to .gguf) + mmproj-F16.gguf.
+# Needs llama.cpp from 2026-11-21 or newer (PRs #32694 and #32704).
+# The experts stay in RAM (--n-cpu-moe 99, about 16 GB RAM). --no-op-offload is required on
+# small GPUs: without it the prompt pass asks for a ~7.5 GB GPU buffer and fails with cudaMalloc OOM.
+# Install like llama-server.service, then use the Inkling entry in models.toml.
+
+[Unit]
+Description=llama.cpp server - Inkling-2-Mini (LairZ example)
+After=network.target
+
+[Service]
+ExecStart=%h/llama.cpp/build/bin/llama-server -m %h/models/Inkling-2-Mini/Inkling-2-Mini-UD-Q4_K_M.gguf --mmproj %h/models/Inkling-2-Mini/mmproj-F16.gguf --no-mmproj-offload --host 127.0.0.1 --port 8092 -c 16384 -ngl 99 --n-cpu-moe 99 --no-op-offload -fa on -ctk q8_0 -ctv q8_0 -np 1 -ub 256 --jinja -t 16
+Restart=on-failure
+TimeoutStartSec=900
+
+[Install]
+WantedBy=default.target
