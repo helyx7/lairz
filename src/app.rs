@@ -72,7 +72,55 @@ pub struct App {
     pub update_popup: bool,
     /// user accepted: leave the TUI, run `zoko update`, restart
     pub do_update: bool,
+    // --- mouse selection (transcript coords: line index, display column) ---
+    pub sel: Option<Sel>,
+    /// plain text of every transcript line from the last draw
+    pub chat_plain: std::cell::RefCell<Vec<String>>,
+    /// screen rect the transcript was drawn in + first visible line
+    pub chat_rect: std::cell::Cell<ratatui::layout::Rect>,
+    pub chat_top: std::cell::Cell<usize>,
+    /// short popup message ("copied 42 chars") and when it was shown
+    pub toast: Option<(String, std::time::Instant)>,
 }
+
+/// A mouse selection from `anchor` (press) to `head` (current drag point).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Sel {
+    pub anchor: (usize, usize),
+    pub head: (usize, usize),
+}
+
+impl Sel {
+    /// (start, end) in reading order; end column is inclusive.
+    pub fn ordered(&self) -> ((usize, usize), (usize, usize)) {
+        if self.anchor <= self.head {
+            (self.anchor, self.head)
+        } else {
+            (self.head, self.anchor)
+        }
+    }
+}
+
+/// Text of `line` between display columns [from, to) (wide chars count 2).
+pub fn slice_cols(line: &str, from: usize, to: usize) -> String {
+    use unicode_width::UnicodeWidthChar;
+    let mut col = 0;
+    let mut out = String::new();
+    for c in line.chars() {
+        let w = c.width().unwrap_or(0);
+        if col >= from && col < to {
+            out.push(c);
+        }
+        col += w;
+        if col >= to {
+            break;
+        }
+    }
+    out
+}
+
+/// How long the toast stays up.
+pub const TOAST_MS: u128 = 1600;
 
 pub const PLACEHOLDERS: &[&str] = &[
     "ask anything…",
@@ -130,6 +178,11 @@ impl App {
             update_avail: None,
             update_popup: false,
             do_update: false,
+            sel: None,
+            chat_plain: std::cell::RefCell::new(Vec::new()),
+            chat_rect: std::cell::Cell::new(ratatui::layout::Rect::default()),
+            chat_top: std::cell::Cell::new(0),
+            toast: None,
         };
         if app.cfg.update_check != "off" {
             app.update_rx = Some(crate::update::spawn_check());
@@ -323,6 +376,73 @@ impl App {
             // popup only if not skipped; the menu still shows a hint
             self.update_popup = self.cfg.skip_version != v;
             self.update_avail = Some(v);
+        }
+    }
+
+    // --- selection / clipboard ---
+
+    /// Screen cell → transcript (line, col), or None if outside the transcript.
+    /// `clamp` pins points above/below the view to its edge (used while dragging).
+    pub fn cell_to_pos(&self, x: u16, y: u16, clamp: bool) -> Option<(usize, usize)> {
+        let r = self.chat_rect.get();
+        if r.width == 0 || r.height == 0 {
+            return None;
+        }
+        let inside = x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;
+        if !inside && !clamp {
+            return None;
+        }
+        let row = y.clamp(r.y, r.y + r.height - 1) - r.y;
+        let col = x.saturating_sub(r.x).min(r.width.saturating_sub(1));
+        let n = self.chat_plain.borrow().len();
+        let line = (self.chat_top.get() + row as usize).min(n.saturating_sub(1));
+        Some((line, col as usize))
+    }
+
+    /// Selected text, trailing spaces trimmed per line.
+    pub fn selected_text(&self) -> String {
+        let Some(sel) = self.sel else { return String::new() };
+        let (a, b) = sel.ordered();
+        let plain = self.chat_plain.borrow();
+        let mut out: Vec<String> = Vec::new();
+        for i in a.0..=b.0.min(plain.len().saturating_sub(1)) {
+            let from = if i == a.0 { a.1 } else { 0 };
+            let to = if i == b.0 { b.1 + 1 } else { usize::MAX };
+            out.push(slice_cols(&plain[i], from, to).trim_end().to_string());
+        }
+        // drop leading/trailing empty lines
+        while out.last().is_some_and(|l| l.is_empty()) {
+            out.pop();
+        }
+        while out.first().is_some_and(|l| l.is_empty()) {
+            out.remove(0);
+        }
+        out.join("\n")
+    }
+
+    pub fn toast(&mut self, msg: impl Into<String>) {
+        self.toast = Some((msg.into(), std::time::Instant::now()));
+    }
+
+    /// Copy text to the clipboard and say so in a toast.
+    pub fn copy_to_clipboard(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let n = text.chars().count();
+        if crate::clipboard::copy(text) {
+            self.toast(format!("✓ copied {n} chars"));
+        } else {
+            self.toast("✗ copy failed (no clipboard)");
+        }
+    }
+
+    /// Drop the toast once it has been visible long enough.
+    pub fn expire_toast(&mut self) {
+        if let Some((_, t)) = &self.toast {
+            if t.elapsed().as_millis() > TOAST_MS {
+                self.toast = None;
+            }
         }
     }
 
