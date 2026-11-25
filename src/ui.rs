@@ -242,6 +242,51 @@ fn draw_settings(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(Paragraph::new(lines), pad(area));
 }
 
+/// CPU and GPU utilisation as two curves (Braille line chart).
+fn draw_load_chart(f: &mut Frame, area: Rect, app: &App) {
+    use ratatui::symbols::Marker;
+    use ratatui::widgets::{Axis, Chart, Dataset, GraphType};
+    let n = crate::app::CHART_SAMPLES as f64;
+    // newest sample at the right edge
+    let pts = |q: &std::collections::VecDeque<f64>| -> Vec<(f64, f64)> {
+        let off = n - q.len() as f64;
+        q.iter().enumerate().map(|(i, v)| (off + i as f64, *v)).collect()
+    };
+    let cpu = pts(&app.cpu_hist);
+    let gpu = pts(&app.gpu_hist);
+    let cpu_col = crate::theme::rgb(th().top);
+    let gpu_col = Color::Rgb(110, 200, 255);
+    let last = |q: &std::collections::VecDeque<f64>| q.back().map_or("–".to_string(), |v| format!("{v:.0}%"));
+    let mut sets = vec![Dataset::default()
+        .name(format!("CPU {}", last(&app.cpu_hist)))
+        .marker(Marker::Braille)
+        .graph_type(GraphType::Line)
+        .style(Style::default().fg(cpu_col))
+        .data(&cpu)];
+    let gpu_name = if app.stats.as_ref().is_some_and(|s| s.gpus.is_empty()) { "GPU n/a".to_string() } else { format!("GPU {}", last(&app.gpu_hist)) };
+    sets.push(
+        Dataset::default()
+            .name(gpu_name)
+            .marker(Marker::Braille)
+            .graph_type(GraphType::Line)
+            .style(Style::default().fg(gpu_col))
+            .data(&gpu),
+    );
+    let axis_style = Style::default().fg(DIM);
+    let chart = Chart::new(sets)
+        .block(
+            Block::default()
+                .title(Span::styled(" load · last 2 min ", Style::default().fg(th().accent).add_modifier(Modifier::BOLD)))
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(th().rule)),
+        )
+        .x_axis(Axis::default().bounds([0.0, n]).style(axis_style).labels(vec![Span::raw("-2m"), Span::raw("-1m"), Span::raw("now")]))
+        .y_axis(Axis::default().bounds([0.0, 100.0]).style(axis_style).labels(vec![Span::raw("0%"), Span::raw("50%"), Span::raw("100%")]))
+        .legend_position(Some(ratatui::widgets::LegendPosition::TopLeft))
+        .hidden_legend_constraints((Constraint::Ratio(1, 2), Constraint::Ratio(1, 2)));
+    f.render_widget(chart, area);
+}
+
 /// "STATS   system  usage" tab bar.
 fn stats_tabs(app: &App) -> Line<'static> {
     let tab = |name: &str, on: bool| {
@@ -463,7 +508,15 @@ fn draw_stats(f: &mut Frame, area: Rect, app: &App) {
         draw_usage(f, area, app);
         return;
     }
-    let mut lines: Vec<Line> = vec![stats_tabs(app), Line::from("")];
+    // live chart: CPU and GPU utilisation, last ~2 minutes
+    let parts = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(2), Constraint::Length(12), Constraint::Min(0)])
+        .split(area);
+    f.render_widget(Paragraph::new(vec![stats_tabs(app), Line::from("")]), parts[0]);
+    draw_load_chart(f, pad(parts[1]), app);
+    let area = parts[2];
+    let mut lines: Vec<Line> = vec![Line::from("")];
     if let Some(s) = &app.stats {
         lines.push(section("GPU"));
         if s.gpus.is_empty() {

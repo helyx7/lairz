@@ -148,6 +148,11 @@ pub struct App {
     pub usage_day: u32,
     /// tokens of the selected month's year
     pub usage_year: u64,
+    // --- stats: system chart (one sample per second while Stats is open) ---
+    pub cpu_hist: std::collections::VecDeque<f64>,
+    pub gpu_hist: std::collections::VecDeque<f64>,
+    cpu_prev: Option<(u64, u64)>,
+    last_sample: Option<std::time::Instant>,
 }
 
 /// What the active profile looks like: header title, generated block logo,
@@ -505,6 +510,10 @@ impl App {
             usage_cache: Vec::new(),
             usage_day: 0,
             usage_year: 0,
+            cpu_hist: std::collections::VecDeque::new(),
+            gpu_hist: std::collections::VecDeque::new(),
+            cpu_prev: None,
+            last_sample: None,
         }
     }
 
@@ -1434,11 +1443,22 @@ impl App {
                 (m.label.clone(), sz.clone(), *ex)
             })
             .collect();
-        self.stats = Some(StatsCache {
-            gpus: stats::gpus(),
-            servers: stats::servers(),
-            sizes,
-        });
+        let gpus = stats::gpus();
+        // chart samples, at most one per ~second
+        if self.last_sample.is_none_or(|t| t.elapsed().as_millis() >= 900) {
+            self.last_sample = Some(std::time::Instant::now());
+            if let Some(now) = stats::cpu_times() {
+                if let Some(prev) = self.cpu_prev {
+                    push_capped(&mut self.cpu_hist, stats::cpu_percent(prev, now));
+                    let g = gpus.first().and_then(|g| g.util.parse::<f64>().ok());
+                    if let Some(g) = g {
+                        push_capped(&mut self.gpu_hist, g);
+                    }
+                }
+                self.cpu_prev = Some(now);
+            }
+        }
+        self.stats = Some(StatsCache { gpus, servers: stats::servers(), sizes });
         self.refresh_running();
     }
 
@@ -1484,6 +1504,16 @@ impl App {
             _ => {}
         }
         self.cfg.save();
+    }
+}
+
+/// Chart history length (samples ≈ seconds).
+pub const CHART_SAMPLES: usize = 120;
+
+fn push_capped(q: &mut std::collections::VecDeque<f64>, v: f64) {
+    q.push_back(v);
+    while q.len() > CHART_SAMPLES {
+        q.pop_front();
     }
 }
 
