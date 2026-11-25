@@ -241,8 +241,136 @@ fn draw_settings(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(Paragraph::new(lines), pad(area));
 }
 
+/// "STATS   system  usage" tab bar.
+fn stats_tabs(app: &App) -> Line<'static> {
+    let tab = |name: &str, on: bool| {
+        if on {
+            Span::styled(format!(" {name} "), Style::default().fg(WHITE).bg(th().sel).add_modifier(Modifier::BOLD))
+        } else {
+            Span::styled(format!(" {name} "), Style::default().fg(DIM))
+        }
+    };
+    Line::from(vec![
+        Span::styled("  STATS   ", Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
+        tab("system", app.stats_tab == 0),
+        Span::raw(" "),
+        tab("usage", app.stats_tab == 1),
+        Span::styled("   (tab)", Style::default().fg(DIM)),
+    ])
+}
+
+/// Usage tab: month history, per-model filter, daily bar chart on a grid,
+/// per-model totals.
+fn draw_usage(f: &mut Frame, area: Rect, app: &App) {
+    use crate::usage::{by_model, daily, days_in, nice_max, short};
+    let month = &app.usage_month;
+    let rows = by_model(&app.usage_cache);
+    let filter: Option<&str> = if app.usage_model == 0 { None } else { rows.get(app.usage_model - 1).map(|r| r.0.as_str()) };
+    let fname = filter.unwrap_or("all models").to_string();
+    let mut lines: Vec<Line> = vec![stats_tabs(app), Line::from("")];
+    lines.push(Line::from(vec![
+        Span::styled("  ◂ ", Style::default().fg(th().dim)),
+        Span::styled(month.clone(), Style::default().fg(WHITE).add_modifier(Modifier::BOLD)),
+        Span::styled(" ▸", Style::default().fg(th().dim)),
+        Span::styled("   model ", Style::default().fg(DIM)),
+        Span::styled(format!("◂ {fname} ▸"), Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
+        Span::styled("   (UTC)", Style::default().fg(DIM)),
+    ]));
+    let sel: Vec<&crate::usage::Entry> = app.usage_cache.iter().filter(|e| filter.is_none_or(|m| e.model == m)).collect();
+    let (req, p, c) = sel.iter().fold((0u64, 0u64, 0u64), |a, e| (a.0 + 1, a.1 + e.prompt, a.2 + e.completion));
+    let any_est = sel.iter().any(|e| e.est);
+    lines.push(Line::from(vec![
+        Span::styled(format!("  {req} answers  ·  prompt {}  ·  completion {}  ·  ", short(p), short(c)), Style::default().fg(FG)),
+        Span::styled(format!("total {}", short(p + c)), Style::default().fg(WHITE).add_modifier(Modifier::BOLD)),
+        Span::styled(if any_est { "   ≈ includes estimates" } else { "" }, Style::default().fg(DIM)),
+    ]));
+    lines.push(Line::from(""));
+
+    // chart: one bar per day, grid lines at 25/50/75/100 %
+    let days = days_in(month) as usize;
+    let data = daily(&app.usage_cache, month, filter);
+    let max = nice_max(data.iter().copied().max().unwrap_or(0));
+    const H: usize = 8;
+    const EIGHTHS: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+    let today = if *month == crate::usage::month_of(crate::usage::now()) { crate::usage::day_of(crate::usage::now()) as usize } else { 0 };
+    for row in (0..H).rev() {
+        let grid = (row + 1) % (H / 4) == 0; // rows 1,3,5,7 from the bottom → 25..100 %
+        let label = if grid { short(max * (row as u64 + 1) / H as u64) } else { String::new() };
+        let axis = if grid { '┤' } else { '│' };
+        let mut spans = vec![Span::styled(format!("  {label:>6} {axis}"), Style::default().fg(DIM))];
+        for (d, v) in data.iter().enumerate() {
+            let level = (*v as f64 / max as f64 * (H * 8) as f64).round() as i64;
+            let fill = (level - row as i64 * 8).clamp(0, 8) as usize;
+            let ch = if fill == 0 && grid { '┈' } else { EIGHTHS[fill] };
+            let style = if fill == 0 {
+                Style::default().fg(th().rule)
+            } else {
+                Style::default().fg(th().grad(H - 1 - row, H))
+            };
+            spans.push(Span::styled(ch.to_string(), style));
+            let gap = if grid { '┈' } else { ' ' };
+            spans.push(Span::styled(if d + 1 < days { gap.to_string() } else { String::new() }, Style::default().fg(th().rule)));
+        }
+        lines.push(Line::from(spans));
+    }
+    // x axis (▲ marks today) + day labels
+    let axis: String = (0..days * 2 - 1).map(|i| if today > 0 && i == (today - 1) * 2 { '▲' } else { '─' }).collect();
+    let (before, after) = match axis.char_indices().find(|(_, c)| *c == '▲') {
+        Some((i, _)) => (axis[..i].to_string(), axis[i + '▲'.len_utf8()..].to_string()),
+        None => (axis.clone(), String::new()),
+    };
+    lines.push(Line::from(vec![
+        Span::styled(format!("  {:>6} └{before}", 0), Style::default().fg(DIM)),
+        Span::styled(if today > 0 { "▲" } else { "" }, Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
+        Span::styled(after, Style::default().fg(DIM)),
+    ]));
+    let mut xl = String::new();
+    for d in 1..=days {
+        let lab = if d == 1 || d % 5 == 0 { d.to_string() } else { String::new() };
+        xl.push_str(&format!("{lab:<2}"));
+    }
+    lines.push(Line::from(Span::styled(format!("          {xl}"), Style::default().fg(DIM))));
+    lines.push(Line::from(""));
+
+    // per-model table
+    lines.push(Line::from(Span::styled(
+        format!("     {:<30} {:>7} {:>9} {:>11} {:>9}", "model", "answers", "prompt", "completion", "total"),
+        Style::default().fg(th().dim).add_modifier(Modifier::BOLD),
+    )));
+    if rows.is_empty() {
+        lines.push(dim_line("     no answers recorded this month yet"));
+    }
+    let all_on = app.usage_model == 0;
+    lines.push(Line::from(vec![
+        marker(all_on),
+        Span::styled(format!(" {:<30}", "all models"), row_style(all_on)),
+        Span::styled(format!(" {:>7} {:>9} {:>11} {:>9}", req_all(&rows), short(rows.iter().map(|r| r.2).sum()), short(rows.iter().map(|r| r.3).sum()), short(rows.iter().map(|r| r.2 + r.3).sum())), Style::default().fg(DIM)),
+    ]));
+    for (i, (m, n, rp, rc, est)) in rows.iter().enumerate() {
+        let on = app.usage_model == i + 1;
+        let name: String = m.chars().take(30).collect();
+        lines.push(Line::from(vec![
+            marker(on),
+            Span::styled(format!(" {name:<30}"), row_style(on)),
+            Span::styled(format!(" {:>7} {:>9} {:>11} {:>9}", n, short(*rp), short(*rc), short(rp + rc)), Style::default().fg(if on { FG } else { DIM })),
+            Span::styled(if *est { " ≈" } else { "" }, Style::default().fg(DIM)),
+        ]));
+    }
+    lines.push(Line::from(""));
+    lines.push(dim_line(&format!("     history: {}", crate::app::tilde(&crate::usage::dir()))));
+    f.render_widget(Paragraph::new(lines), pad(area));
+}
+
+fn req_all(rows: &[(String, u64, u64, u64, bool)]) -> u64 {
+    rows.iter().map(|r| r.1).sum()
+}
+
 fn draw_stats(f: &mut Frame, area: Rect, app: &App) {
-    let mut lines: Vec<Line> = vec![title("STATS"), Line::from("")];
+    if app.stats_tab == 1 {
+        draw_usage(f, area, app);
+        return;
+    }
+    let mut lines: Vec<Line> = vec![stats_tabs(app), Line::from("")];
     if let Some(s) = &app.stats {
         lines.push(section("GPU"));
         if s.gpus.is_empty() {
@@ -300,7 +428,8 @@ fn draw_help(f: &mut Frame, area: Rect, app: &App) {
     let txt = match app.screen {
         Screen::Menu => "  ↑↓ move   ⏎ chat   x start/stop   R restart   s settings   p profiles   t stats   ? keys   q quit",
         Screen::Settings => "  ↑↓ field   ◂▸ change   esc back   q quit",
-        Screen::Stats => "  r refresh   esc back   q quit",
+        Screen::Stats if app.stats_tab == 1 => "  tab system   ←→ month   ↑↓ model   r refresh   esc back   q quit",
+        Screen::Stats => "  tab usage   r refresh   esc back   q quit",
         _ => "",
     };
     // narrow terminal: drop the verbose labels so the whole line fits

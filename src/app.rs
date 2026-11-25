@@ -133,6 +133,15 @@ pub struct App {
     pub anim_epoch: std::time::Instant,
     /// token counts of the answer being streamed (from the server)
     pub usage_now: Option<(u64, u64)>,
+    /// characters sent in the current request (for estimates)
+    pub req_chars: usize,
+    // --- stats: usage tab ---
+    /// 0 = system, 1 = usage
+    pub stats_tab: usize,
+    pub usage_month: String,
+    /// 0 = all models, i = i-th model of that month
+    pub usage_model: usize,
+    pub usage_cache: Vec<crate::usage::Entry>,
 }
 
 /// What the active profile looks like: header title, generated block logo,
@@ -343,23 +352,10 @@ pub fn find_command(typed: &str) -> Option<&'static Command> {
     COMMANDS.iter().find(|c| c.name == typed || c.aliases.contains(&typed))
 }
 
-/// "YYYYMMDD-HHMMSS" in UTC, pure std (civil-from-days, H. Hinnant).
+/// "YYYYMMDD-HHMMSS" in UTC.
 pub fn utc_stamp() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    let (days, rem) = (secs.div_euclid(86400), secs.rem_euclid(86400));
-    let z = days + 719468;
-    let era = z.div_euclid(146097);
-    let doe = z - era * 146097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
-    format!("{y:04}{m:02}{d:02}-{:02}{:02}{:02}", rem / 3600, rem % 3600 / 60, rem % 60)
+    let (y, m, d, hh, mm, ss) = crate::usage::civil(crate::usage::now() as i64);
+    format!("{y:04}{m:02}{d:02}-{hh:02}{mm:02}{ss:02}")
 }
 
 impl App {
@@ -494,6 +490,11 @@ impl App {
             show_thinking: false,
             anim_epoch: std::time::Instant::now(),
             usage_now: None,
+            req_chars: 0,
+            stats_tab: 0,
+            usage_month: String::new(),
+            usage_model: 0,
+            usage_cache: Vec::new(),
         }
     }
 
@@ -565,6 +566,7 @@ impl App {
             }
             arr.push(serde_json::json!({"role": role, "content": m.text}));
         }
+        self.req_chars = arr.iter().map(|m| m["content"].as_str().map_or(0, |c| c.chars().count())).sum();
         let model = &self.models[self.chat_model];
         let body = serde_json::json!({
             "model": model.name,
@@ -1116,10 +1118,30 @@ impl App {
     /// The answer ended (done, error or interrupt): close the thinking
     /// phase and reset the stream state.
     fn finish_answer(&mut self) {
+        let mut out_chars = None;
         if let Some(m) = self.msgs.iter_mut().rev().find(|m| m.role == Role::Assistant) {
             if !m.thinking.is_empty() && m.think_ms.is_none() {
                 m.think_ms = Some(m.started.elapsed().as_millis());
             }
+            if !m.text.is_empty() || !m.thinking.is_empty() {
+                out_chars = Some(m.text.chars().count() + m.thinking.chars().count());
+            }
+        }
+        // usage history: exact counts from the server, else an estimate
+        if self.usage_now.is_some() || out_chars.is_some() {
+            let (prompt, completion, est) = match self.usage_now {
+                Some((p, c)) => (p, c, false),
+                None => ((self.req_chars / 4) as u64, (out_chars.unwrap_or(0) / 4) as u64, true),
+            };
+            let model = self.models.get(self.chat_model).map(|m| m.label.clone()).unwrap_or_default();
+            let _ = crate::usage::record(&crate::usage::Entry {
+                ts: crate::usage::now(),
+                profile: self.cfg.profile.clone(),
+                model,
+                prompt,
+                completion,
+                est,
+            });
         }
         self.streaming = false;
         self.thinking = false;
@@ -1320,6 +1342,27 @@ impl App {
         } else {
             self.quit = true;
         }
+    }
+
+    /// (Re)load the usage tab for `usage_month` (current month if empty).
+    pub fn load_usage(&mut self) {
+        if self.usage_month.is_empty() {
+            self.usage_month = crate::usage::month_of(crate::usage::now());
+        }
+        self.usage_cache = crate::usage::load(&self.usage_month);
+        let n = crate::usage::by_model(&self.usage_cache).len();
+        self.usage_model = self.usage_model.min(n);
+    }
+
+    /// Step through history months (dir = -1 older, +1 newer).
+    pub fn usage_month_step(&mut self, dir: i32) {
+        let cur = crate::usage::month_of(crate::usage::now());
+        let all = crate::usage::months(&cur);
+        let i = all.iter().position(|m| *m == self.usage_month).unwrap_or(all.len() - 1) as i32;
+        let j = (i + dir).clamp(0, all.len() as i32 - 1) as usize;
+        self.usage_month = all[j].clone();
+        self.usage_model = 0;
+        self.load_usage();
     }
 
     pub fn refresh_stats(&mut self) {
@@ -1600,6 +1643,10 @@ mod tests {
         let m = a.msgs.last().unwrap();
         assert_eq!((m.thinking.as_str(), m.text.as_str()), ("hmm ok", "Hi"));
         assert!(m.think_ms.is_some() && !a.streaming);
+        // the answer was recorded with the server's exact counts
+        let rec = crate::usage::load(&crate::usage::month_of(crate::usage::now()));
+        assert_eq!((rec.len(), rec[0].prompt, rec[0].completion, rec[0].est), (1, 19, 4, false));
+        assert_eq!(rec[0].model, "Test Model");
     }
 
     #[test]
