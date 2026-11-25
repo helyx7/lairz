@@ -90,8 +90,41 @@ pub struct App {
     pub thinking: bool,
     /// recently deleted input text, drawn fading out at the cursor
     pub ghost: Option<Ghost>,
+    /// active profile's look (title, logo, art, theme)
+    pub look: Look,
     /// cursor blink phase restarts here on every key (cursor solid while typing)
     pub blink_epoch: std::time::Instant,
+}
+
+/// What the active profile looks like: header title, generated block logo,
+/// art piece and color theme.
+#[derive(Clone, Debug)]
+pub struct Look {
+    pub title: String,
+    /// how many trailing title chars are drawn in white
+    pub title_white: usize,
+    pub logo: Vec<String>,
+    pub art: Vec<String>,
+    pub theme: crate::theme::Theme,
+}
+
+impl Look {
+    /// The original look: ZOKO57 logo, skull, blood red.
+    pub fn classic() -> Look {
+        Look {
+            title: "Z0K057".into(),
+            title_white: 2,
+            logo: crate::font::render("ZOKO 57"),
+            art: crate::art::by_id("skull"),
+            theme: crate::theme::Theme::blood(),
+        }
+    }
+}
+
+/// Trailing digits of a title (white part for generated titles).
+pub fn trailing_digits(title: &str) -> usize {
+    let d = title.chars().rev().take_while(|c| c.is_ascii_digit()).count();
+    if d == title.chars().count() { 0 } else { d }
 }
 
 /// Deleted input text that fades out where it was (delete animation).
@@ -104,7 +137,7 @@ pub struct Ghost {
 }
 
 /// Delete fade-out length.
-pub const FADE_MS: u128 = 280;
+pub const FADE_MS: u128 = 420;
 /// Cursor blink half-period.
 pub const BLINK_MS: u128 = 530;
 
@@ -294,6 +327,7 @@ impl App {
             cursor_back: 0,
             thinking: false,
             ghost: None,
+            look: Look::classic(),
             blink_epoch: std::time::Instant::now(),
         }
     }
