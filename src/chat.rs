@@ -22,19 +22,26 @@ const RAMP: [(u8, u8, u8); 4] = [(255, 92, 92), (244, 52, 52), (222, 30, 30), (1
 
 /// Logo top-left; model name right-aligned under it (small gap); themed info box
 /// with a fine bottom line; settings.
-pub fn header(m: &Model, cfg: &Config) {
-    let width = crate::ui::LOGO.iter().map(|s| s.chars().count()).max().unwrap_or(40);
+pub fn header(m: &Model, cfg: &Config, logo: &[String]) {
+    let width = logo.iter().map(|s| s.chars().count()).max().unwrap_or(40);
+    let t = crate::theme::th();
+    let tup = |c: ratatui::style::Color| match c {
+        ratatui::style::Color::Rgb(r, g, b) => (r, g, b),
+        _ => (238, 44, 44),
+    };
     println!();
-    for (i, row) in crate::ui::LOGO.iter().enumerate() {
-        let (r, g, b) = RAMP[i.min(RAMP.len() - 1)];
+    for (i, row) in logo.iter().enumerate() {
+        // blood theme: the original RAMP; others: the theme's ramp
+        let (r, g, b) = if t == crate::theme::Theme::blood() { RAMP[i.min(RAMP.len() - 1)] } else { tup(t.ramp[i.min(4)]) };
         println!("  {}{}{}", fg(r, g, b), row, RST);
     }
     // 3D base shadow
-    let shadow: String = crate::ui::LOGO[crate::ui::LOGO.len() - 1]
-        .chars()
-        .map(|c| if c == '█' { '▀' } else { ' ' })
-        .collect();
-    println!("  {}{}{}", fg(84, 10, 10), shadow, RST);
+    let shadow: String = logo
+        .last()
+        .map(|r| r.chars().map(|c| if c == '█' { '▀' } else { ' ' }).collect())
+        .unwrap_or_default();
+    let (r, g, b) = tup(t.shadow);
+    println!("  {}{}{}", fg(r, g, b), shadow, RST);
     // model name, right-aligned under the logo, after a little gap
     let name = &m.label;
     let pad = width.saturating_sub(name.chars().count());
@@ -89,8 +96,8 @@ fn wait_port(port: u16, secs: u64) -> bool {
 }
 
 /// Draw the header, make sure the server is reachable, then chat.
-pub fn run_http(m: &Model, cfg: &Config) -> io::Result<()> {
-    header(m, cfg);
+pub fn run_http(m: &Model, cfg: &Config, logo: &[String]) -> io::Result<()> {
+    header(m, cfg, logo);
     if !wait_port(m.port, 2) {
         print!("\n  {}waiting for server on :{}…{}", dim(), m.port, RST);
         let _ = io::stdout().flush();

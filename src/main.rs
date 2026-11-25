@@ -1,10 +1,13 @@
 #![allow(dead_code)]
 mod app;
+mod art;
 mod backend;
 mod chat;
 mod clipboard;
 mod stream;
+mod theme;
 mod config;
+mod font;
 mod model;
 mod stats;
 mod ui;
@@ -185,7 +188,7 @@ fn run(term: &mut Term, app: &mut App) -> io::Result<()> {
 
         // short poll while streaming (smooth tokens) or a toast is up (expiry)
         let timeout = if app.ghost_alive() {
-            25 // delete fade-out frames
+            16 // delete fade-out: ~60 fps
         } else if app.streaming {
             40
         } else if app.toast.is_some() {
@@ -499,10 +502,10 @@ fn run_backend(term: &mut Term, app: &mut App, idx: usize) -> io::Result<()> {
                         stats::unit_ctl("start", u);
                     }
                 }
-                let _ = chat::run_http(&m, &app.cfg);
+                let _ = chat::run_http(&m, &app.cfg, &app.look.logo);
             }
             Backend::Transformers => {
-                chat::header(&m, &app.cfg);
+                chat::header(&m, &app.cfg, &app.look.logo);
                 match backend::chat_command(&m, &app.cfg) {
                     Ok(mut c) => {
                         let _ = c.status();
