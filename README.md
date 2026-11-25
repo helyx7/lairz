@@ -10,7 +10,7 @@
 </pre>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-0.8.1.1-ee2c2c">
+  <img alt="version" src="https://img.shields.io/badge/version-0.8.2.0-ee2c2c">
   <img alt="rust" src="https://img.shields.io/badge/rust-%E2%89%A51.88-ee2c2c?logo=rust&logoColor=white">
   <img alt="tui" src="https://img.shields.io/badge/TUI-ratatui-8c1818">
   <img alt="platform" src="https://img.shields.io/badge/linux-CachyOS%20%C2%B7%20Arch%20%C2%B7%20Fedora%20%C2%B7%20Debian%20%C2%B7%20NixOS-111111?logo=linux&logoColor=white">
@@ -141,6 +141,8 @@ Type `/` and a **command popup** opens above the input (like opencode / Claude C
 | `/keys` (`/shortcuts`) | keys popup |
 | `/skills` | (stub) |
 | `/exit` (`/quit`), `esc` | leave chat (back to menu) |
+
+The input cursor blinks (solid while you type); deleted text fades out from bright to dark red. A clean line under the input shows the full model name, backend and effort.
 
 While the model reasons the header shows `▍thinking…` (reasoning text is not displayed), then `▍streaming`. `esc` stops an answer. Errors are explained: server not running (`x` in the menu starts it), still loading, or timed out.
 
