@@ -12,7 +12,7 @@ pub enum Screen {
     Chat,
 }
 
-#[derive(PartialEq, Eq, Clone, Copy)]
+#[derive(PartialEq, Eq, Clone, Copy, Debug)]
 pub enum Role {
     User,
     Assistant,
@@ -81,6 +81,8 @@ pub struct App {
     pub chat_top: std::cell::Cell<usize>,
     /// short popup message ("copied 42 chars") and when it was shown
     pub toast: Option<(String, std::time::Instant)>,
+    /// highlighted row in the command popup
+    pub cmd_idx: usize,
 }
 
 /// A mouse selection from `anchor` (press) to `head` (current drag point).
@@ -133,6 +135,57 @@ pub const PLACEHOLDERS: &[&str] = &[
 
 pub const SETTINGS_FIELDS: usize = 8;
 
+/// A slash command: canonical name, aliases, argument hint, description.
+pub struct Command {
+    pub name: &'static str,
+    pub aliases: &'static [&'static str],
+    pub args: &'static str,
+    pub desc: &'static str,
+}
+
+/// Every chat command, in popup order. Base set follows opencode / Claude
+/// Code (/new, /clear, /undo, /copy, /export, /status, /model, /exit).
+pub const COMMANDS: &[Command] = &[
+    Command { name: "/help", aliases: &["/command", "/commands"], args: "", desc: "list commands" },
+    Command { name: "/clear", aliases: &["/new"], args: "", desc: "clear the conversation" },
+    Command { name: "/menu", aliases: &["/home", "/back"], args: "", desc: "back to the main menu" },
+    Command { name: "/model", aliases: &["/models"], args: "[n|name]", desc: "switch model (no arg: list)" },
+    Command { name: "/copy", aliases: &[], args: "", desc: "copy the last answer" },
+    Command { name: "/retry", aliases: &[], args: "", desc: "ask the last question again" },
+    Command { name: "/undo", aliases: &[], args: "", desc: "remove the last exchange" },
+    Command { name: "/export", aliases: &["/save"], args: "[file]", desc: "save chat as Markdown" },
+    Command { name: "/status", aliases: &[], args: "", desc: "model, server and settings" },
+    Command { name: "/settings", aliases: &["/set", "/config"], args: "", desc: "settings popup" },
+    Command { name: "/effort", aliases: &[], args: "[low|medium|high]", desc: "reasoning effort" },
+    Command { name: "/keys", aliases: &["/shortcuts"], args: "", desc: "keyboard shortcuts" },
+    Command { name: "/skills", aliases: &[], args: "", desc: "skills (stub)" },
+    Command { name: "/exit", aliases: &["/quit"], args: "", desc: "leave chat (back to menu)" },
+];
+
+/// Look a typed command (name or alias) up in `COMMANDS`.
+pub fn find_command(typed: &str) -> Option<&'static Command> {
+    COMMANDS.iter().find(|c| c.name == typed || c.aliases.contains(&typed))
+}
+
+/// "YYYYMMDD-HHMMSS" in UTC, pure std (civil-from-days, H. Hinnant).
+pub fn utc_stamp() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let (days, rem) = (secs.div_euclid(86400), secs.rem_euclid(86400));
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    format!("{y:04}{m:02}{d:02}-{:02}{:02}{:02}", rem / 3600, rem % 3600 / 60, rem % 60)
+}
+
 impl App {
     pub fn new() -> Self {
         let models = crate::model::registry();
@@ -149,9 +202,26 @@ impl App {
                 (sz, exists)
             })
             .collect();
+        let mut app = App::bare(Config::load(), models, sizes);
+        // preselect the last-used model
+        if !app.cfg.last_model.is_empty() {
+            if let Some(i) = app.models.iter().position(|m| m.name == app.cfg.last_model) {
+                app.menu_idx = i;
+            }
+        }
+        if app.cfg.update_check != "off" {
+            app.update_rx = Some(crate::update::spawn_check());
+        }
+        app.refresh_running();
+        app
+    }
+
+    /// Plain state with no I/O (no config read, no probes). Used by `new`
+    /// and by tests.
+    pub fn bare(cfg: Config, models: Vec<Model>, sizes: Vec<(String, bool)>) -> Self {
         let running = vec![false; models.len()];
-        let mut app = App {
-            cfg: Config::load(),
+        App {
+            cfg,
             models,
             screen: Screen::Menu,
             menu_idx: 0,
@@ -183,18 +253,8 @@ impl App {
             chat_rect: std::cell::Cell::new(ratatui::layout::Rect::default()),
             chat_top: std::cell::Cell::new(0),
             toast: None,
-        };
-        if app.cfg.update_check != "off" {
-            app.update_rx = Some(crate::update::spawn_check());
+            cmd_idx: 0,
         }
-        // preselect the last-used model
-        if !app.cfg.last_model.is_empty() {
-            if let Some(i) = app.models.iter().position(|m| m.name == app.cfg.last_model) {
-                app.menu_idx = i;
-            }
-        }
-        app.refresh_running();
-        app
     }
 
     /// Launch a model by index (used by ⏎ and number keys).
@@ -308,31 +368,36 @@ impl App {
         }
     }
 
-    /// Handle a `/command`. Returns to menu on /exit.
+    /// Handle a `/command` (aliases resolved through `COMMANDS`).
     pub fn chat_command(&mut self, raw: &str) {
         let mut parts = raw.trim().splitn(2, char::is_whitespace);
-        let cmd = parts.next().unwrap_or("");
+        let typed = parts.next().unwrap_or("");
         let arg = parts.next().unwrap_or("").trim();
+        let cmd = find_command(typed).map(|c| c.name).unwrap_or(typed);
         match cmd {
-            "/exit" | "/quit" => {
+            "/exit" | "/menu" => {
                 self.screen = Screen::Menu;
             }
             "/clear" => {
                 self.msgs.clear();
                 self.msgs.push(Msg { role: Role::System, text: String::new() });
                 self.scroll_top = None;
+                self.sel = None;
                 self.ph_idx = self.ph_idx.wrapping_add(1);
             }
-            "/help" | "/command" | "/commands" => {
-                self.msgs.push(Msg {
-                    role: Role::System,
-                    text: "commands: /clear  /help  /keys  /settings  /effort <low|medium|high>  /model <n|name>  /skills  /exit".into(),
-                });
+            "/help" => {
+                let mut t = String::from("commands:");
+                for c in COMMANDS {
+                    let name = if c.args.is_empty() { c.name.to_string() } else { format!("{} {}", c.name, c.args) };
+                    t.push_str(&format!("\n  {:<26} {}", name, c.desc));
+                }
+                t.push_str("\n  type / for the command popup · F1 for keys");
+                self.sys(t);
             }
-            "/keys" | "/shortcuts" => {
+            "/keys" => {
                 self.help_open = true;
             }
-            "/settings" | "/set" => {
+            "/settings" => {
                 self.chat_modal = true;
             }
             "/effort" => {
@@ -354,6 +419,60 @@ impl App {
                     self.sys(format!("models: {}", names.join("  ")));
                 }
             }
+            "/copy" => match self.last_answer() {
+                Some(t) => self.copy_to_clipboard(&t),
+                None => self.sys("nothing to copy yet".into()),
+            },
+            "/export" => match self.export(arg) {
+                Ok(p) => {
+                    self.sys(format!("saved → {p}"));
+                    self.toast("✓ chat exported");
+                }
+                Err(e) => self.sys(format!("export failed: {e}")),
+            },
+            "/undo" => {
+                if self.streaming {
+                    self.sys("wait for the answer to finish (esc stops it)".into());
+                } else if let Some(i) = self.last_user_idx() {
+                    self.msgs.truncate(i);
+                    self.scroll_top = None;
+                    self.toast("✓ removed last exchange");
+                } else {
+                    self.sys("nothing to undo".into());
+                }
+            }
+            "/retry" => {
+                if self.streaming {
+                    self.sys("wait for the answer to finish (esc stops it)".into());
+                } else if let Some(i) = self.last_user_idx() {
+                    let prompt = self.msgs[i].text.clone();
+                    self.msgs.truncate(i);
+                    self.input = prompt;
+                    self.send();
+                } else {
+                    self.sys("nothing to retry".into());
+                }
+            }
+            "/status" => {
+                self.refresh_running(); // live probe, not the menu's last tick
+                let m = &self.models[self.chat_model];
+                let up = self.running.get(self.chat_model).copied().unwrap_or(false);
+                let turns = self.msgs.iter().filter(|x| x.role == Role::User).count();
+                let t = format!(
+                    "model: {} ({}, :{}, server {})\nchat: {} messages sent\nsettings: effort {} · temp {:.2} · ctx {} · threads {}\nzoko v{}",
+                    m.label,
+                    m.backend.tag(),
+                    m.port,
+                    if up { "up" } else { "down" },
+                    turns,
+                    self.cfg.effort,
+                    self.cfg.temp,
+                    self.cfg.ctx,
+                    self.cfg.threads,
+                    crate::version()
+                );
+                self.sys(t);
+            }
             "/skills" => {
                 self.sys("skills: none configured (stub)".into());
             }
@@ -361,6 +480,77 @@ impl App {
                 self.sys(format!("unknown command: {other}  (/help)"));
             }
         }
+    }
+
+    /// Index of the last user message (start of the last exchange).
+    fn last_user_idx(&self) -> Option<usize> {
+        self.msgs.iter().rposition(|m| m.role == Role::User)
+    }
+
+    /// Text of the last non-empty assistant answer.
+    pub fn last_answer(&self) -> Option<String> {
+        self.msgs
+            .iter()
+            .rev()
+            .find(|m| m.role == Role::Assistant && !m.text.is_empty())
+            .map(|m| m.text.clone())
+    }
+
+    /// Chat as Markdown (user + assistant turns only).
+    pub fn transcript_md(&self) -> String {
+        let label = &self.models[self.chat_model].label;
+        let mut out = format!("# Zoko57 chat — {label}\n");
+        for m in &self.msgs {
+            if m.text.is_empty() {
+                continue;
+            }
+            match m.role {
+                Role::User => out.push_str(&format!("\n## You\n\n{}\n", m.text)),
+                Role::Assistant => out.push_str(&format!("\n## {label}\n\n{}\n", m.text)),
+                Role::System => {}
+            }
+        }
+        out
+    }
+
+    /// Write the transcript to `arg` (or a timestamped file under
+    /// ~/.local/share/zoko57/exports). Returns the path written.
+    fn export(&self, arg: &str) -> Result<String, String> {
+        if self.last_user_idx().is_none() {
+            return Err("nothing to export yet".into());
+        }
+        let home = dirs::home_dir().unwrap_or_else(|| ".".into());
+        let path = if arg.is_empty() {
+            let dir = dirs::data_dir().unwrap_or_else(|| home.join(".local/share")).join("zoko57/exports");
+            dir.join(format!("chat-{}.md", utc_stamp()))
+        } else if let Some(rest) = arg.strip_prefix("~/") {
+            home.join(rest)
+        } else {
+            std::path::PathBuf::from(arg)
+        };
+        if let Some(d) = path.parent() {
+            if !d.as_os_str().is_empty() {
+                std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+            }
+        }
+        std::fs::write(&path, self.transcript_md()).map_err(|e| e.to_string())?;
+        Ok(path.display().to_string())
+    }
+
+    // --- command popup (shown while typing "/xyz") ---
+
+    /// Commands matching the typed prefix; empty when the popup is hidden.
+    pub fn palette(&self) -> Vec<&'static Command> {
+        let t = self.input.as_str();
+        if self.streaming || !t.starts_with('/') || t.contains(char::is_whitespace) {
+            return Vec::new();
+        }
+        // name matches first (so "/co" → /copy before /help's alias /commands)
+        let by_name = COMMANDS.iter().filter(|c| c.name.starts_with(t));
+        let by_alias = COMMANDS
+            .iter()
+            .filter(|c| !c.name.starts_with(t) && c.aliases.iter().any(|a| a.starts_with(t)));
+        by_name.chain(by_alias).collect()
     }
 
     fn sys(&mut self, text: String) {
@@ -670,4 +860,164 @@ fn cycle(cur: &mut String, opts: &[&str], dir: i32) {
     let n = opts.len() as i32;
     let ni = ((i + dir) % n + n) % n;
     *cur = opts[ni as usize].to_string();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Backend, Model};
+
+    fn app() -> App {
+        // keep any config writes (/effort etc.) away from the real ~/.config
+        let tmp = std::env::temp_dir().join(format!("zoko-test-{}", std::process::id()));
+        std::env::set_var("XDG_CONFIG_HOME", &tmp);
+        let m = Model {
+            name: "t".into(),
+            label: "Test Model".into(),
+            size: String::new(),
+            backend: Backend::LlamaCpp,
+            path: "/nonexistent".into(),
+            mmproj: None,
+            port: 1, // nothing listens: a send fails fast
+            threads: 1,
+            unit: None,
+            note: None,
+        };
+        let mut a = App::bare(Config::default(), vec![m], vec![("".into(), false)]);
+        a.enter_chat(0);
+        a
+    }
+
+    fn turn(a: &mut App, q: &str, ans: &str) {
+        a.msgs.push(Msg { role: Role::User, text: q.into() });
+        a.msgs.push(Msg { role: Role::Assistant, text: ans.into() });
+    }
+
+    #[test]
+    fn aliases_resolve() {
+        assert_eq!(find_command("/new").unwrap().name, "/clear");
+        assert_eq!(find_command("/home").unwrap().name, "/menu");
+        assert_eq!(find_command("/quit").unwrap().name, "/exit");
+        assert!(find_command("/nope").is_none());
+    }
+
+    #[test]
+    fn palette_filters_by_prefix() {
+        let mut a = app();
+        a.input = "/".into();
+        assert_eq!(a.palette().len(), COMMANDS.len());
+        a.input = "/co".into();
+        let names: Vec<_> = a.palette().iter().map(|c| c.name).collect();
+        assert_eq!(names[0], "/copy"); // name match ranks before aliases
+        assert!(names.contains(&"/help") && names.contains(&"/settings"));
+        a.input = "/model 2".into(); // args typed → popup hidden
+        assert!(a.palette().is_empty());
+        a.input = "hello".into();
+        assert!(a.palette().is_empty());
+    }
+
+    #[test]
+    fn clear_keeps_welcome_marker() {
+        let mut a = app();
+        turn(&mut a, "q", "a");
+        a.chat_command("/new");
+        assert_eq!(a.msgs.len(), 1);
+        assert!(a.msgs[0].text.is_empty());
+    }
+
+    #[test]
+    fn menu_and_exit_go_to_menu() {
+        for c in ["/menu", "/home", "/exit", "/quit"] {
+            let mut a = app();
+            a.chat_command(c);
+            assert!(a.screen == Screen::Menu, "{c}");
+        }
+    }
+
+    #[test]
+    fn undo_removes_last_exchange() {
+        let mut a = app();
+        turn(&mut a, "q1", "a1");
+        turn(&mut a, "q2", "a2");
+        a.chat_command("/undo");
+        assert_eq!(a.msgs.last().unwrap().text, "a1");
+        a.chat_command("/undo");
+        a.chat_command("/undo"); // nothing left: says so, no panic
+        assert_eq!(a.msgs.last().unwrap().role, Role::System);
+    }
+
+    #[test]
+    fn retry_resends_last_prompt() {
+        let mut a = app();
+        turn(&mut a, "q1", "a1");
+        a.chat_command("/retry");
+        let n = a.msgs.len();
+        assert_eq!(a.msgs[n - 2].text, "q1");
+        assert_eq!(a.msgs[n - 1].role, Role::Assistant);
+        assert!(a.streaming);
+    }
+
+    #[test]
+    fn last_answer_and_export() {
+        let mut a = app();
+        assert!(a.last_answer().is_none());
+        turn(&mut a, "hello", "world");
+        assert_eq!(a.last_answer().as_deref(), Some("world"));
+        let p = std::env::temp_dir().join(format!("zoko-export-{}.md", std::process::id()));
+        a.chat_command(&format!("/export {}", p.display()));
+        let md = std::fs::read_to_string(&p).unwrap();
+        assert!(md.contains("## You\n\nhello") && md.contains("## Test Model\n\nworld"));
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn utc_stamp_shape() {
+        let s = utc_stamp();
+        assert_eq!(s.len(), 15);
+        assert!(s.starts_with("20") && s.as_bytes()[8] == b'-');
+    }
+
+    #[test]
+    fn scrolling_pins_and_follows() {
+        let mut a = app();
+        a.chat_view.set((100, 20)); // 100 lines, 20 visible
+        a.scroll_up(5);
+        assert_eq!(a.scroll_top, Some(75));
+        assert_eq!(a.lines_below(), 5);
+        a.scroll_down(3);
+        assert_eq!(a.scroll_top, Some(78));
+        a.scroll_down(10); // reaching the bottom → follow again
+        assert_eq!(a.scroll_top, None);
+        a.scroll_to_top();
+        assert_eq!(a.scroll_top, Some(0));
+        a.scroll_to_bottom();
+        assert_eq!(a.lines_below(), 0);
+    }
+
+    #[test]
+    fn selection_text() {
+        let a = &mut app();
+        *a.chat_plain.borrow_mut() = vec!["hello world".into(), "second line   ".into(), "third".into()];
+        a.sel = Some(Sel { anchor: (0, 6), head: (2, 2) });
+        assert_eq!(a.selected_text(), "world\nsecond line\nthi");
+        a.sel = Some(Sel { anchor: (1, 3), head: (1, 0) }); // backwards drag
+        assert_eq!(a.selected_text(), "seco");
+        assert_eq!(slice_cols("日本語", 2, 4), "本");
+    }
+
+    #[test]
+    fn history_recall() {
+        let mut a = app();
+        a.remember("one");
+        a.remember("two");
+        a.remember("two"); // no duplicate
+        a.history_prev();
+        assert_eq!(a.input, "two");
+        a.history_prev();
+        assert_eq!(a.input, "one");
+        a.history_next();
+        assert_eq!(a.input, "two");
+        a.history_next();
+        assert_eq!(a.input, "");
+    }
 }

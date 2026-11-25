@@ -374,6 +374,42 @@ fn handle_chat_key(app: &mut App, k: KeyEvent) {
         }
         return;
     }
+    // command popup (typing "/xyz"): ↑↓ pick, Tab complete, ⏎ run, esc clear
+    let pal = app.palette();
+    if !pal.is_empty() && app.hist_idx.is_none() {
+        let n = pal.len();
+        let sel = app.cmd_idx.min(n - 1);
+        match code {
+            KeyCode::Up => {
+                app.cmd_idx = (sel + n - 1) % n;
+                return;
+            }
+            KeyCode::Down => {
+                app.cmd_idx = (sel + 1) % n;
+                return;
+            }
+            KeyCode::Tab => {
+                let c = pal[sel];
+                app.input = if c.args.is_empty() { c.name.to_string() } else { format!("{} ", c.name) };
+                app.cmd_idx = 0;
+                return;
+            }
+            KeyCode::Enter => {
+                let name = pal[sel].name;
+                app.remember(name);
+                app.input.clear();
+                app.cmd_idx = 0;
+                app.chat_command(name);
+                return;
+            }
+            KeyCode::Esc => {
+                app.input.clear();
+                app.cmd_idx = 0;
+                return;
+            }
+            _ => {}
+        }
+    }
     match code {
         // --- transcript scrolling (works while streaming too) ---
         KeyCode::PageUp => app.scroll_up(app.page()),
@@ -409,6 +445,7 @@ fn handle_chat_key(app: &mut App, k: KeyEvent) {
         }
         KeyCode::Backspace => {
             if !app.streaming {
+                app.cmd_idx = 0;
                 app.input.pop();
                 if app.input.is_empty() {
                     app.ph_idx = app.ph_idx.wrapping_add(1); // new placeholder after deleting
@@ -417,6 +454,7 @@ fn handle_chat_key(app: &mut App, k: KeyEvent) {
         }
         KeyCode::Char(c) => {
             if !app.streaming {
+                app.cmd_idx = 0;
                 app.input.push(c);
             }
         }
