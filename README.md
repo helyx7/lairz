@@ -9,7 +9,7 @@
 </pre>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-1.5.0.0-ee2c2c">
+  <img alt="version" src="https://img.shields.io/badge/version-1.5.1.0-ee2c2c">
   <img alt="rust" src="https://img.shields.io/badge/rust-%E2%89%A51.88-ee2c2c?logo=rust&logoColor=white">
   <img alt="tui" src="https://img.shields.io/badge/TUI-ratatui-8c1818">
   <img alt="platform" src="https://img.shields.io/badge/linux-CachyOS%20%C2%B7%20Arch%20%C2%B7%20Fedora%20%C2%B7%20Debian%20%C2%B7%20NixOS-111111?logo=linux&logoColor=white">
@@ -157,9 +157,9 @@ Type `/` and a **command popup** opens above the input (like opencode / Claude C
 | `/skills` | (stub) |
 | `/exit` (`/quit`), `esc` | leave chat (back to menu) |
 
-The input cursor blinks (solid while you type); deleted text dissolves into ▓ ▒ ░ blocks and crumbles away. A clean line under the input shows the full model name, backend and effort.
+The input cursor blinks (solid while you type); deleted text leaves a small gap that closes smoothly, so the rest glides back into the cursor. A clean line under the input shows the full model name, backend and effort.
 
-While the model reasons, a rotating, bouncing **✕** spins next to the answer with a live preview of its thinking (`mini` = 2 lines, `medium` = 5, or `off`: **think preview** in settings). When the answer starts, the thinking collapses to one line — `✕ thought for 12s` — and `Ctrl-O` expands/collapses the full thinking of every answer. While writing, the ✕ keeps spinning under the text. Press `esc` twice (within 3 s) to interrupt an answer; the hint sits bottom-right. Errors are explained: server not running (`x` in the menu starts it), still loading, or timed out.
+While the model reasons, a rotating, bouncing **✕** spins next to the answer with a live preview of its thinking (`mini` = 2 lines, `medium` = 5, or `off`: **think preview** in settings). When the answer starts, the thinking collapses to one line — `✕ thought for 12s` — and `Ctrl-O` expands/collapses the full thinking of every answer. While writing, the ✕ keeps spinning under the text. `esc` always takes two presses within 3 s: while the model answers it interrupts, otherwise it goes back to the menu (a single stray Esc never throws you out); the hint bottom-right says what the next Esc will do. Errors are explained: server not running (`x` in the menu starts it), still loading, or timed out.
 
 Commands that take an argument still accept it (`/model 2`, `/effort high`); used without one they open a **picker popup** in the middle of the screen with the chat faded behind it (`↑↓` or number keys, `⏎`, `esc`).
 
@@ -195,7 +195,7 @@ The logo and model name always open the transcript: scroll up (or `Home`) to see
 | | `PgUp` / `PgDn` | scroll a page |
 | | `Shift-↑` / `Shift-↓` | scroll a line |
 | | `Home` / `End` | top / back to bottom (follow) |
-| | `esc` (idle) | back to menu |
+| | `esc` `esc` (idle, within 3 s) | back to menu |
 | anywhere | `F1` | keys popup |
 | | `Ctrl-C` | quit |
 

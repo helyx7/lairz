@@ -4,7 +4,7 @@ use crate::stats;
 use crate::stream;
 use std::sync::mpsc::Receiver;
 
-#[derive(PartialEq, Eq, Clone, Copy)]
+#[derive(PartialEq, Eq, Clone, Copy, Debug)]
 pub enum Screen {
     Menu,
     Settings,
@@ -123,6 +123,8 @@ pub struct App {
     pub blink_epoch: std::time::Instant,
     /// first Esc while the model answers; a second one within ESC_WINDOW_MS stops it
     pub esc_at: Option<std::time::Instant>,
+    /// what the armed Esc is for: true = interrupt an answer, false = leave the chat
+    pub esc_for_stream: bool,
     /// plan / build
     pub mode: ChatMode,
     /// centered picker over the chat (/model, /effort, /profile, /export)
@@ -238,7 +240,7 @@ pub struct Ghost {
 }
 
 /// Delete fade-out length.
-pub const FADE_MS: u128 = 480;
+pub const FADE_MS: u128 = 220;
 /// Cursor blink half-period.
 pub const BLINK_MS: u128 = 530;
 /// Two Esc presses within this window interrupt the answer.
@@ -485,6 +487,7 @@ impl App {
             edit_file: None,
             blink_epoch: std::time::Instant::now(),
             esc_at: None,
+            esc_for_stream: false,
             mode: ChatMode::Build,
             picker: None,
             show_thinking: false,
@@ -1149,20 +1152,28 @@ impl App {
         self.usage_now = None;
     }
 
-    /// Waiting for the second Esc?
+    /// Waiting for the second Esc (for what is happening now)?
     pub fn esc_armed(&self) -> bool {
-        self.esc_at.is_some_and(|t| t.elapsed().as_millis() < ESC_WINDOW_MS)
+        self.esc_at.is_some_and(|t| t.elapsed().as_millis() < ESC_WINDOW_MS) && self.esc_for_stream == self.streaming
     }
 
-    /// Esc while answering: the first press arms, the second (within the
-    /// window) interrupts. Returns true if it interrupted.
-    pub fn esc_while_streaming(&mut self) -> bool {
+    /// Esc in chat. Always two presses within 3 s: while answering the
+    /// second one interrupts, when idle it goes back to the menu. A press
+    /// armed while answering never counts for leaving (an answer that ends
+    /// between the two presses can't throw you out of the chat).
+    /// Returns true if the second press acted.
+    pub fn chat_esc(&mut self) -> bool {
         if self.esc_armed() {
             self.esc_at = None;
-            self.stop_stream();
+            if self.streaming {
+                self.stop_stream();
+            } else {
+                self.screen = Screen::Menu;
+            }
             true
         } else {
             self.esc_at = Some(std::time::Instant::now());
+            self.esc_for_stream = self.streaming;
             false
         }
     }
@@ -1693,16 +1704,23 @@ mod tests {
         let mut a = app();
         a.input = "q".into();
         a.send();
-        assert!(!a.esc_while_streaming()); // first press only arms
+        assert!(!a.chat_esc()); // first press only arms
         assert!(a.streaming && a.esc_armed());
-        assert!(a.esc_while_streaming()); // second press stops
-        assert!(!a.streaming);
+        assert!(a.chat_esc()); // second press stops
+        assert!(!a.streaming && a.screen == Screen::Chat);
         // an old first press (> window) does not count
         a.input = "q".into();
         a.send();
         a.esc_at = Some(std::time::Instant::now() - std::time::Duration::from_millis(3500));
-        assert!(!a.esc_while_streaming());
+        assert!(!a.chat_esc());
         assert!(a.streaming);
+        // armed while answering, answer ends, next Esc only re-arms (no surprise exit)
+        a.stop_stream();
+        assert!(!a.chat_esc());
+        assert_eq!(a.screen, Screen::Chat);
+        // idle: two presses leave
+        assert!(a.chat_esc());
+        assert_eq!(a.screen, Screen::Menu);
     }
 
     #[test]
