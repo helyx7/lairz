@@ -1,32 +1,16 @@
 use crate::app::{App, Role, Screen};
+use crate::theme::th;
 use ratatui::prelude::*;
 use ratatui::widgets::{
     Block, Borders, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState,
 };
 
-// red ramp (bright top -> dark) for a 3D-lit look; no backgrounds anywhere
-const L0: Color = Color::Rgb(255, 92, 92);
-const L1: Color = Color::Rgb(244, 52, 52);
-const L2: Color = Color::Rgb(222, 30, 30);
-const L3: Color = Color::Rgb(182, 20, 20);
-const L4: Color = Color::Rgb(142, 14, 14);
-const SHADOW: Color = Color::Rgb(84, 10, 10);
-const RED: Color = Color::Rgb(238, 44, 44);
-const RED_DIM: Color = Color::Rgb(130, 24, 24);
+// neutral text colors; everything tinted comes from the active theme (theme.rs)
 const FG: Color = Color::Rgb(214, 214, 214);
 const WHITE: Color = Color::Rgb(250, 250, 250);
 const DIM: Color = Color::DarkGray;
 
-const RAMP: [Color; 5] = [L0, L1, L2, L3, L4];
 
-pub const LOGO: &[&str] = &[
-    "████  ████  █ █  ████     ████  ████",
-    "  ██  █  █  ██   █  █     ██      ██",
-    " ██   █  █  █ █  █  █       ██   ██ ",
-    "████  ████  █ █  ████     ███    ██ ",
-];
-
-const CHATLOGO: &str = include_str!("logo.txt");
 
 pub fn draw(f: &mut Frame, app: &App) {
     let area = f.area();
@@ -47,14 +31,14 @@ pub fn draw(f: &mut Frame, app: &App) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(LOGO.len() as u16 + 1), // logo + shadow row
+            Constraint::Length(app.look.logo.len() as u16 + 1), // logo + shadow row
             Constraint::Length(2),                      // subtitle + rule
             Constraint::Min(0),
             Constraint::Length(2),
         ])
         .split(area);
 
-    draw_logo(f, chunks[0]);
+    draw_logo(f, chunks[0], app);
     draw_subtitle(f, chunks[1], app);
     match app.screen {
         Screen::Menu => draw_menu(f, chunks[2], app),
@@ -72,37 +56,38 @@ pub fn draw(f: &mut Frame, app: &App) {
     draw_toast(f, area, app);
 }
 
-fn draw_logo(f: &mut Frame, area: Rect) {
+fn draw_logo(f: &mut Frame, area: Rect, app: &App) {
+    let logo = &app.look.logo;
     let mut lines: Vec<Line> = Vec::new();
-    for (i, row) in LOGO.iter().enumerate() {
-        let c = RAMP[i.min(RAMP.len() - 1)];
+    for (i, row) in logo.iter().enumerate() {
+        let c = th().ramp[i.min(4)];
         lines.push(Line::from(Span::styled(
             format!("  {row}"),
             Style::default().fg(c).add_modifier(Modifier::BOLD),
         )));
     }
     // 3D base: a thin reflected shadow of the bottom row
-    let shadow: String = LOGO[LOGO.len() - 1]
-        .chars()
-        .map(|ch| if ch == '█' { '▀' } else { ' ' })
-        .collect();
+    let shadow: String = logo
+        .last()
+        .map(|r| r.chars().map(|ch| if ch == '█' { '▀' } else { ' ' }).collect())
+        .unwrap_or_default();
     lines.push(Line::from(Span::styled(
         format!("  {shadow}"),
-        Style::default().fg(SHADOW),
+        Style::default().fg(th().shadow),
     )));
     f.render_widget(Paragraph::new(lines), area);
 }
 
 fn draw_subtitle(f: &mut Frame, area: Rect, app: &App) {
-    let mut line = Line::from(vec![
-        Span::styled("  Z0K0", Style::default().fg(RED).add_modifier(Modifier::BOLD)),
-        Span::styled("57", Style::default().fg(WHITE).add_modifier(Modifier::BOLD)),
-        Span::styled("  ·  local AI model manager  ·  ", Style::default().fg(DIM)),
+    let mut spans = title_spans(&app.look, "  ");
+    spans.push(Span::styled("  ·  local AI model manager  ·  ", Style::default().fg(DIM)));
+    let mut line = Line::from(spans);
+    line.push_span(
         Span::styled(
             format!("v{}", crate::version()),
-            Style::default().fg(RED_DIM),
+            Style::default().fg(th().dim),
         ),
-    ]);
+    );
     if let Some(v) = &app.update_avail {
         line.push_span(Span::styled(
             format!("   ↑ v{v} available (U)"),
@@ -115,7 +100,7 @@ fn draw_subtitle(f: &mut Frame, area: Rect, app: &App) {
 /// Left accent bar for the selected row (no background highlight).
 fn marker(sel: bool) -> Span<'static> {
     if sel {
-        Span::styled("  ▌ ", Style::default().fg(RED).add_modifier(Modifier::BOLD))
+        Span::styled("  ▌ ", Style::default().fg(th().accent).add_modifier(Modifier::BOLD))
     } else {
         Span::styled("    ", Style::default())
     }
@@ -141,7 +126,7 @@ fn draw_menu(f: &mut Frame, area: Rect, app: &App) {
             .unwrap_or_else(|| m.size.clone());
         lines.push(Line::from(vec![
             marker(sel),
-            Span::styled(format!("{} ", i + 1), Style::default().fg(RED_DIM)),
+            Span::styled(format!("{} ", i + 1), Style::default().fg(th().dim)),
             Span::styled(format!("{dot} "), Style::default().fg(dcol)),
             Span::styled(format!("{:<28}", m.label), row_style(sel)),
             Span::styled(format!("{:<10}", size), Style::default().fg(DIM)),
@@ -149,7 +134,7 @@ fn draw_menu(f: &mut Frame, area: Rect, app: &App) {
                 format!(":{:<5}", m.port),
                 Style::default().fg(if running { Color::Green } else { DIM }),
             ),
-            Span::styled(format!("{}", m.backend.tag()), Style::default().fg(RED_DIM)),
+            Span::styled(format!("{}", m.backend.tag()), Style::default().fg(th().dim)),
         ]));
         if let Some(note) = &m.note {
             lines.push(Line::from(Span::styled(
@@ -168,7 +153,7 @@ fn draw_menu(f: &mut Frame, area: Rect, app: &App) {
         let sel = app.menu_idx == base + j;
         lines.push(Line::from(vec![
             marker(sel),
-            Span::styled(format!("{} ", icons[j]), Style::default().fg(RED)),
+            Span::styled(format!("{} ", icons[j]), Style::default().fg(th().accent)),
             Span::styled(a.to_string(), row_style(sel)),
         ]));
     }
@@ -198,12 +183,12 @@ fn draw_settings(f: &mut Frame, area: Rect, app: &App) {
         lines.push(Line::from(vec![
             marker(sel),
             Span::styled(format!("{:<13}", name), row_style(sel)),
-            Span::styled("◂ ", Style::default().fg(RED_DIM)),
+            Span::styled("◂ ", Style::default().fg(th().dim)),
             Span::styled(
                 format!("{:^9}", val),
-                Style::default().fg(RED).add_modifier(Modifier::BOLD),
+                Style::default().fg(th().accent).add_modifier(Modifier::BOLD),
             ),
-            Span::styled(" ▸", Style::default().fg(RED_DIM)),
+            Span::styled(" ▸", Style::default().fg(th().dim)),
             Span::styled(format!("   {hint}"), Style::default().fg(DIM)),
         ]));
     }
@@ -290,7 +275,7 @@ fn draw_help(f: &mut Frame, area: Rect, app: &App) {
         Paragraph::new(Line::from(spans)).block(
             Block::default()
                 .borders(Borders::TOP)
-                .border_style(Style::default().fg(RED_DIM)),
+                .border_style(Style::default().fg(th().dim)),
         ),
         area,
     );
@@ -311,7 +296,7 @@ fn centered_rect(w: u16, h: u16, area: Rect) -> Rect {
 fn draw_settings_modal(f: &mut Frame, area: Rect, app: &App) {
     // dim the rest: fill the whole area with a dark backdrop
     f.render_widget(
-        Block::default().style(Style::default().bg(Color::Rgb(10, 7, 7))),
+        Block::default().style(Style::default().bg(th().backdrop)),
         area,
     );
 
@@ -325,11 +310,11 @@ fn draw_settings_modal(f: &mut Frame, area: Rect, app: &App) {
     for (i, (name, val, hint)) in rows.iter().enumerate() {
         let sel = app.settings_idx == i;
         lines.push(Line::from(vec![
-            Span::styled(if sel { " ▌ " } else { "   " }, Style::default().fg(RED).add_modifier(Modifier::BOLD)),
+            Span::styled(if sel { " ▌ " } else { "   " }, Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
             Span::styled(format!("{:<13}", name), row_style(sel)),
-            Span::styled("◂ ", Style::default().fg(RED_DIM)),
-            Span::styled(format!("{:^9}", val), Style::default().fg(RED).add_modifier(Modifier::BOLD)),
-            Span::styled(" ▸", Style::default().fg(RED_DIM)),
+            Span::styled("◂ ", Style::default().fg(th().dim)),
+            Span::styled(format!("{:^9}", val), Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
+            Span::styled(" ▸", Style::default().fg(th().dim)),
             Span::styled(format!("  {hint}"), Style::default().fg(DIM)),
         ]));
     }
@@ -339,17 +324,17 @@ fn draw_settings_modal(f: &mut Frame, area: Rect, app: &App) {
     )));
 
     let block = Block::default()
-        .title(Span::styled(" SETTINGS ", Style::default().fg(RED).add_modifier(Modifier::BOLD)))
+        .title(Span::styled(" SETTINGS ", Style::default().fg(th().accent).add_modifier(Modifier::BOLD)))
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(RED_DIM))
-        .style(Style::default().bg(Color::Rgb(18, 10, 10)));
+        .border_style(Style::default().fg(th().dim))
+        .style(Style::default().bg(th().panel));
     f.render_widget(Paragraph::new(lines).block(block), rect);
 }
 
 /// "Update available" popup, shown once at start when origin is newer.
 fn draw_update_modal(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(
-        Block::default().style(Style::default().bg(Color::Rgb(10, 7, 7))),
+        Block::default().style(Style::default().bg(th().backdrop)),
         area,
     );
     let new = app.update_avail.clone().unwrap_or_default();
@@ -364,7 +349,7 @@ fn draw_update_modal(f: &mut Frame, area: Rect, app: &App) {
         Line::from(vec![
             Span::styled("   v", Style::default().fg(DIM)),
             Span::styled(crate::version().to_string(), Style::default().fg(DIM)),
-            Span::styled("  →  ", Style::default().fg(RED_DIM)),
+            Span::styled("  →  ", Style::default().fg(th().dim)),
             Span::styled(format!("v{new}"), Style::default().fg(Color::Green).add_modifier(Modifier::BOLD)),
         ]),
         Line::from(""),
@@ -376,17 +361,17 @@ fn draw_update_modal(f: &mut Frame, area: Rect, app: &App) {
     let rect = centered_rect(48, lines.len() as u16 + 2, area);
     f.render_widget(Clear, rect);
     let block = Block::default()
-        .title(Span::styled(" UPDATE AVAILABLE ", Style::default().fg(RED).add_modifier(Modifier::BOLD)))
+        .title(Span::styled(" UPDATE AVAILABLE ", Style::default().fg(th().accent).add_modifier(Modifier::BOLD)))
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(RED_DIM))
-        .style(Style::default().bg(Color::Rgb(18, 10, 10)));
+        .border_style(Style::default().fg(th().dim))
+        .style(Style::default().bg(th().panel));
     f.render_widget(Paragraph::new(lines).block(block), rect);
 }
 
 /// Keys/shortcuts popup (F1 anywhere, `?` in the menu, `/keys` in chat).
 fn draw_keys_modal(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(
-        Block::default().style(Style::default().bg(Color::Rgb(10, 7, 7))),
+        Block::default().style(Style::default().bg(th().backdrop)),
         area,
     );
     let groups: &[(&str, &[(&str, &str)])] = &[
@@ -423,7 +408,7 @@ fn draw_keys_modal(f: &mut Frame, area: Rect, app: &App) {
         }
         lines.push(Line::from(Span::styled(
             format!("  {name}"),
-            Style::default().fg(RED_DIM).add_modifier(Modifier::BOLD),
+            Style::default().fg(th().dim).add_modifier(Modifier::BOLD),
         )));
         for (k, what) in keys.iter() {
             lines.push(Line::from(vec![
@@ -442,20 +427,16 @@ fn draw_keys_modal(f: &mut Frame, area: Rect, app: &App) {
     let rect = centered_rect(54, h, area);
     f.render_widget(Clear, rect);
     let block = Block::default()
-        .title(Span::styled(" KEYS ", Style::default().fg(RED).add_modifier(Modifier::BOLD)))
+        .title(Span::styled(" KEYS ", Style::default().fg(th().accent).add_modifier(Modifier::BOLD)))
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(RED_DIM))
-        .style(Style::default().bg(Color::Rgb(18, 10, 10)));
+        .border_style(Style::default().fg(th().dim))
+        .style(Style::default().bg(th().panel));
     f.render_widget(Paragraph::new(lines).block(block), rect);
 }
 
 fn logo_color(row: usize, total: usize) -> Color {
-    // red gradient top(bright) -> bottom(dark), same family as the menu logo
-    let t = if total <= 1 { 0.0 } else { row as f64 / (total - 1) as f64 };
-    let r = (255.0 - t * 140.0) as u8;
-    let g = (92.0 - t * 80.0).max(10.0) as u8;
-    let b = (92.0 - t * 80.0).max(10.0) as u8;
-    Color::Rgb(r, g, b)
+    // theme gradient top(bright) -> bottom(dark), same family as the menu logo
+    th().grad(row, total)
 }
 
 /// Word-wrap to `w` terminal columns (display width, so CJK/emoji count as 2).
@@ -512,27 +493,40 @@ pub fn wrap(s: &str, w: usize) -> Vec<String> {
     out
 }
 
+/// Title text as spans: accent color, then the last `title_white` chars in
+/// white ("Z0K057" → "Z0K0" + "57", like the original header).
+fn title_spans(look: &crate::app::Look, lead: &str) -> Vec<Span<'static>> {
+    let title = &look.title;
+    let split = title.chars().count().saturating_sub(look.title_white);
+    let (a, b): (String, String) = (title.chars().take(split).collect(), title.chars().skip(split).collect());
+    vec![
+        Span::styled(format!("{lead}{a}"), Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
+        Span::styled(b, Style::default().fg(WHITE).add_modifier(Modifier::BOLD)),
+    ]
+}
+
 /// Chat welcome block: ZOKO57 block logo (left) + skull (right), skull
 /// vertically centered on the word, model name tucked under the word.
-fn welcome_lines(label: &str) -> Vec<Line<'static>> {
+fn welcome_lines(look: &crate::app::Look, label: &str) -> Vec<Line<'static>> {
+    let logo = &look.logo;
     let mut lines: Vec<Line<'static>> = Vec::new();
     lines.push(Line::from(""));
     // ZOKO57 block logo (left) + skull (right), skull vertically centered on the word
-    let skull: Vec<&str> = CHATLOGO.lines().collect();
+    let skull: Vec<&str> = look.art.iter().map(|s| s.as_str()).collect();
     let st = skull.len();
 
     let mut block: Vec<(String, Color)> = Vec::new();
-    let bt = LOGO.len();
-    for (i, row) in LOGO.iter().enumerate() {
+    let bt = logo.len();
+    for (i, row) in logo.iter().enumerate() {
         block.push((row.to_string(), logo_color(i, bt + 1)));
     }
-    let shadow: String = LOGO[LOGO.len() - 1]
-        .chars()
-        .map(|c| if c == '█' { '▀' } else { ' ' })
-        .collect();
-    block.push((shadow, Color::Rgb(84, 10, 10)));
+    let shadow: String = logo
+        .last()
+        .map(|r| r.chars().map(|c| if c == '█' { '▀' } else { ' ' }).collect())
+        .unwrap_or_default();
+    block.push((shadow, th().shadow));
 
-    let bw = LOGO.iter().map(|s| s.chars().count()).max().unwrap_or(0);
+    let bw = logo.iter().map(|s| s.chars().count()).max().unwrap_or(0);
     let gap = "   ";
     let total = block.len().max(st);
     let block_off = (total - block.len()) / 2; // center the word against the skull
@@ -545,7 +539,7 @@ fn welcome_lines(label: &str) -> Vec<Line<'static>> {
         let (lraw, lcol) = if r >= block_off && r < block_off + block.len() {
             (block[r - block_off].0.clone(), block[r - block_off].1)
         } else if r == name_row {
-            (format!("{}{}", " ".repeat(name_indent), label), RED_DIM)
+            (format!("{}{}", " ".repeat(name_indent), label), th().dim)
         } else {
             (String::new(), FG)
         };
@@ -577,12 +571,12 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
         .split(area);
 
     // header
-    let mut hspans = vec![
-        Span::styled(" Z0K0", Style::default().fg(RED).add_modifier(Modifier::BOLD)),
-        Span::styled("57 ", Style::default().fg(WHITE).add_modifier(Modifier::BOLD)),
-        Span::styled("❯ ", Style::default().fg(RED_DIM)),
+    let mut hspans = title_spans(&app.look, " ");
+    hspans.extend([
+        Span::styled(" ", Style::default()),
+        Span::styled("❯ ", Style::default().fg(th().dim)),
         Span::styled(m.label.clone(), Style::default().fg(FG)),
-    ];
+    ]);
     if app.streaming {
         let what = if app.thinking { "   ▍thinking…" } else { "   ▍streaming" };
         hspans.push(Span::styled(what, Style::default().fg(Color::Green)));
@@ -595,7 +589,7 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
 
     // the logo + model name always open the transcript (like Claude Code's
     // header): it scrolls with the conversation and comes back after /clear
-    let mut lines: Vec<Line> = welcome_lines(&m.label);
+    let mut lines: Vec<Line> = welcome_lines(&app.look, &m.label);
     if app.msgs.iter().any(|x| !x.text.is_empty()) {
         lines.push(Line::from(""));
         for msg in &app.msgs {
@@ -607,7 +601,7 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
                     for (i, l) in wrap(&msg.text, w.saturating_sub(2)).into_iter().enumerate() {
                         let prefix = if i == 0 { "❯ " } else { "  " };
                         lines.push(Line::from(vec![
-                            Span::styled(prefix, Style::default().fg(RED)),
+                            Span::styled(prefix, Style::default().fg(th().accent)),
                             Span::styled(l, Style::default().fg(WHITE).add_modifier(Modifier::BOLD)),
                         ]));
                     }
@@ -621,7 +615,7 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
                     for l in wrap(&msg.text, w) {
                         lines.push(Line::from(Span::styled(
                             format!("· {l}"),
-                            Style::default().fg(RED_DIM),
+                            Style::default().fg(th().dim),
                         )));
                     }
                 }
@@ -666,9 +660,9 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
             .begin_symbol(None)
             .end_symbol(None)
             .track_symbol(Some("│"))
-            .track_style(Style::default().fg(Color::Rgb(40, 14, 14)))
+            .track_style(Style::default().fg(th().track))
             .thumb_symbol("┃")
-            .thumb_style(Style::default().fg(RED_DIM));
+            .thumb_style(Style::default().fg(th().dim));
         f.render_stateful_widget(sb, body, &mut st);
     }
 
@@ -679,9 +673,9 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
     } else if app.input.is_empty() && app.ghost_now().is_none() {
         let ph = crate::app::PLACEHOLDERS[app.ph_idx % crate::app::PLACEHOLDERS.len()];
         Line::from(vec![
-            Span::styled(" ❯ ", Style::default().fg(RED).add_modifier(Modifier::BOLD)),
+            Span::styled(" ❯ ", Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
             // fainter red for the placeholder ("less opacity")
-            Span::styled(ph.to_string(), Style::default().fg(Color::Rgb(96, 34, 34)).add_modifier(Modifier::ITALIC | Modifier::DIM)),
+            Span::styled(ph.to_string(), Style::default().fg(th().placeholder).add_modifier(Modifier::ITALIC | Modifier::DIM)),
         ])
     } else {
         // keep the cursor visible: tail of the text before it, then what fits after
@@ -695,32 +689,30 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
         // blinking cursor; deleted text fades out right after it
         let cursor = if app.cursor_on() { "▌" } else { " " };
         let mut spans = vec![
-            Span::styled(" ❯ ", Style::default().fg(RED).add_modifier(Modifier::BOLD)),
+            Span::styled(" ❯ ", Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
             Span::styled(before, Style::default().fg(WHITE)),
-            Span::styled(cursor, Style::default().fg(RED_DIM)),
+            Span::styled(cursor, Style::default().fg(th().dim)),
         ];
         if let Some(g) = app.ghost_now() {
-            let t = (g.born.elapsed().as_millis() as f32 / crate::app::FADE_MS as f32).min(1.0);
-            let lerp = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t) as u8;
-            let col = Color::Rgb(lerp(255, 46), lerp(92, 12), lerp(92, 12));
+            let t = (g.born.elapsed().as_millis() as f64 / crate::app::FADE_MS as f64).min(1.0);
             let room = avail.saturating_sub(used + 1);
-            spans.push(Span::styled(head_fit(&g.text, room), Style::default().fg(col)));
+            spans.extend(ghost_spans(&head_fit(&g.text, room), t));
         }
         spans.push(Span::styled(after, Style::default().fg(WHITE)));
         Line::from(spans)
     };
     let mut input_block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(RED_DIM));
+        .border_style(Style::default().fg(th().dim));
     // scrolled up: say how much is below and how to get back (like opencode / Claude Code)
     let below = app.lines_below();
     if below > 0 {
         let more = if app.streaming { "lines · streaming" } else { "more lines" };
         input_block = input_block.title_top(
             Line::from(vec![
-                Span::styled(format!(" ↓ {below} {more} · "), Style::default().fg(RED)),
+                Span::styled(format!(" ↓ {below} {more} · "), Style::default().fg(th().accent)),
                 Span::styled("End", Style::default().fg(WHITE).add_modifier(Modifier::BOLD)),
-                Span::styled(" to jump ", Style::default().fg(RED)),
+                Span::styled(" to jump ", Style::default().fg(th().accent)),
             ])
             .right_aligned(),
         );
@@ -732,7 +724,7 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
         Span::styled(format!("  {}", m.label), Style::default().fg(FG)),
         Span::styled(format!("  ·  {}", m.backend.tag()), Style::default().fg(DIM)),
         Span::styled("  ·  effort ", Style::default().fg(DIM)),
-        Span::styled(app.cfg.effort.clone(), Style::default().fg(RED).add_modifier(Modifier::BOLD)),
+        Span::styled(app.cfg.effort.clone(), Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
     ]);
     f.render_widget(Paragraph::new(info), chunks[3]);
     draw_palette(f, chunks[2], app);
@@ -755,9 +747,9 @@ fn draw_palette(f: &mut Frame, input: Rect, app: &App) {
     for (i, c) in pal.iter().enumerate().skip(first).take(rows) {
         let on = i == sel;
         lines.push(Line::from(vec![
-            Span::styled(if on { " ▌ " } else { "   " }, Style::default().fg(RED).add_modifier(Modifier::BOLD)),
-            Span::styled(format!("{:<10}", c.name), if on { Style::default().fg(WHITE).add_modifier(Modifier::BOLD) } else { Style::default().fg(RED) }),
-            Span::styled(format!("{:<19}", c.args), Style::default().fg(RED_DIM)),
+            Span::styled(if on { " ▌ " } else { "   " }, Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
+            Span::styled(format!("{:<10}", c.name), if on { Style::default().fg(WHITE).add_modifier(Modifier::BOLD) } else { Style::default().fg(th().accent) }),
+            Span::styled(format!("{:<19}", c.args), Style::default().fg(th().dim)),
             Span::styled(c.desc.to_string(), Style::default().fg(if on { FG } else { DIM })),
         ]));
     }
@@ -765,10 +757,10 @@ fn draw_palette(f: &mut Frame, input: Rect, app: &App) {
     let more = if pal.len() > MAX_ROWS { format!(" {}/{} ", sel + 1, pal.len()) } else { String::new() };
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(RED_DIM))
-        .title(Span::styled(" commands ", Style::default().fg(RED).add_modifier(Modifier::BOLD)))
+        .border_style(Style::default().fg(th().dim))
+        .title(Span::styled(" commands ", Style::default().fg(th().accent).add_modifier(Modifier::BOLD)))
         .title_bottom(Line::from(Span::styled(format!("{more} ↑↓ pick · tab complete · ⏎ run "), Style::default().fg(DIM))).right_aligned())
-        .style(Style::default().bg(Color::Rgb(18, 10, 10)));
+        .style(Style::default().bg(th().panel));
     f.render_widget(Paragraph::new(lines).block(block), rect);
 }
 
@@ -776,7 +768,7 @@ fn draw_palette(f: &mut Frame, input: Rect, app: &App) {
 /// original colors elsewhere. Empty selected lines get one marker cell.
 fn highlight<'a>(line: Line<'a>, from: usize, to: usize) -> Line<'a> {
     use unicode_width::UnicodeWidthChar;
-    let sel_style = Style::default().bg(Color::Rgb(120, 26, 26)).fg(WHITE);
+    let sel_style = Style::default().bg(th().sel).fg(WHITE);
     let mut out: Vec<Span<'a>> = Vec::new();
     let mut col = 0usize;
     for sp in line.spans {
@@ -813,13 +805,13 @@ fn draw_toast(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(
         Paragraph::new(Line::from(Span::styled(
             format!(" {msg}"),
-            Style::default().fg(if ok { Color::Green } else { RED }).add_modifier(Modifier::BOLD),
+            Style::default().fg(if ok { Color::Green } else { th().accent }).add_modifier(Modifier::BOLD),
         )))
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .border_style(Style::default().fg(RED_DIM))
-                .style(Style::default().bg(Color::Rgb(18, 10, 10))),
+                .border_style(Style::default().fg(th().dim))
+                .style(Style::default().bg(th().panel)),
         ),
         rect,
     );
@@ -839,6 +831,32 @@ pub fn tail_fit(s: &str, w: usize) -> String {
         out.push(c);
     }
     out.into_iter().rev().collect()
+}
+
+/// Smooth delete animation for the ghost text at progress t (0..1):
+/// each char fades on an ease-out curve, chars farther from the cursor
+/// start a little later (stagger), and the run collapses from its far end
+/// one char at a time so the text after it slides back instead of jumping.
+fn ghost_spans(text: &str, t: f64) -> Vec<Span<'static>> {
+    let chars: Vec<char> = text.chars().collect();
+    let n = chars.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let ease_out = |x: f64| 1.0 - (1.0 - x.clamp(0.0, 1.0)).powi(3);
+    let ease_in = |x: f64| x.clamp(0.0, 1.0).powi(2);
+    // collapse starts at 35% and is done at 100%
+    let keep = ((n as f64) * (1.0 - ease_in((t - 0.35) / 0.65))).ceil() as usize;
+    chars
+        .iter()
+        .take(keep.min(n))
+        .enumerate()
+        .map(|(i, c)| {
+            let delay = 0.25 * i as f64 / n.max(1) as f64;
+            let local = ease_out((t - delay) / (1.0 - delay));
+            Span::styled(c.to_string(), Style::default().fg(th().fade(local)))
+        })
+        .collect()
 }
 
 /// First part of `s` that fits in `w` columns.
@@ -861,7 +879,7 @@ fn bar(frac: f64, width: usize) -> Span<'static> {
     for i in 0..width {
         s.push(if i < fill { '█' } else { '░' });
     }
-    let col = if frac > 0.9 { Color::Rgb(255, 80, 80) } else { RED };
+    let col = if frac > 0.9 { Color::Rgb(255, 80, 80) } else { th().accent };
     Span::styled(s, Style::default().fg(col))
 }
 
@@ -870,20 +888,20 @@ fn title(t: &str) -> Line<'static> {
         Span::styled("  ", Style::default()),
         Span::styled(
             t.to_string(),
-            Style::default().fg(RED).add_modifier(Modifier::BOLD),
+            Style::default().fg(th().accent).add_modifier(Modifier::BOLD),
         ),
     ])
 }
 fn section(t: &str) -> Line<'static> {
     Line::from(Span::styled(
         format!("  {t}"),
-        Style::default().fg(RED_DIM).add_modifier(Modifier::BOLD),
+        Style::default().fg(th().dim).add_modifier(Modifier::BOLD),
     ))
 }
 fn rule() -> Line<'static> {
     Line::from(Span::styled(
         format!("  {}", "─".repeat(52)),
-        Style::default().fg(Color::Rgb(60, 20, 20)),
+        Style::default().fg(th().rule),
     ))
 }
 fn dim_line(t: &str) -> Line<'static> {
@@ -936,5 +954,9 @@ mod tests {
         assert_eq!(tail_fit("日本語", 4), "本語");
         assert_eq!(head_fit("abcdef", 3), "abc");
         assert_eq!(head_fit("日本語", 5), "日本");
+        // delete animation: full at start, shrinking, gone at the end
+        assert_eq!(ghost_spans("abcd", 0.0).len(), 4);
+        assert!(ghost_spans("abcd", 0.8).len() < 4);
+        assert!(ghost_spans("abcd", 1.0).is_empty());
     }
 }
