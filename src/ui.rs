@@ -38,6 +38,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         if app.chat_modal {
             draw_settings_modal(f, area, app);
         }
+        draw_picker(f, area, app);
         if app.help_open {
             draw_keys_modal(f, area, app);
         }
@@ -313,11 +314,8 @@ pub(crate) fn centered_rect(w: u16, h: u16, area: Rect) -> Rect {
 
 /// Centered settings modal over the chat; background dimmed, Esc closes.
 fn draw_settings_modal(f: &mut Frame, area: Rect, app: &App) {
-    // dim the rest: fill the whole area with a dark backdrop
-    f.render_widget(
-        Block::default().style(Style::default().bg(th().backdrop)),
-        area,
-    );
+    // fade what is behind the popup (terminal "blur")
+    blur(f, area);
 
     let rows = setting_rows(&app.cfg);
     let w = 52u16;
@@ -350,12 +348,109 @@ fn draw_settings_modal(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(Paragraph::new(lines).block(block), rect);
 }
 
+/// Terminal "blur" behind popups: the screen stays faintly visible but
+/// fades into the theme's backdrop (colors flattened, bold dropped).
+pub(crate) fn blur(f: &mut Frame, area: Rect) {
+    let bg = th().backdrop;
+    let fg = crate::theme::rgb(crate::theme::lerp((58, 58, 58), th().bottom, 0.25));
+    let buf = f.buffer_mut();
+    for y in area.top()..area.bottom() {
+        for x in area.left()..area.right() {
+            let cell = &mut buf[(x, y)];
+            cell.set_style(Style::default().fg(fg).bg(bg).remove_modifier(Modifier::BOLD | Modifier::ITALIC));
+        }
+    }
+}
+
+/// Centered picker for commands used without an argument.
+fn draw_picker(f: &mut Frame, area: Rect, app: &App) {
+    use crate::app::{PickKind, EFFORTS};
+    let Some(p) = &app.picker else { return };
+    blur(f, area);
+    let sel_row = |on: bool| if on { " ▌ " } else { "   " };
+    let mut lines: Vec<Line> = vec![Line::from("")];
+    let title = match p.kind {
+        PickKind::Model => " MODEL ",
+        PickKind::Effort => " EFFORT ",
+        PickKind::Profile => " PROFILE ",
+        PickKind::Export => " EXPORT ",
+    };
+    match p.kind {
+        PickKind::Model => {
+            for (i, m) in app.models.iter().enumerate() {
+                let on = i == p.idx;
+                let up = app.running.get(i).copied().unwrap_or(false);
+                let size = app.sizes.get(i).map(|s| s.0.clone()).unwrap_or_default();
+                lines.push(Line::from(vec![
+                    Span::styled(sel_row(on), Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
+                    Span::styled(format!("{} ", i + 1), Style::default().fg(th().dim)),
+                    Span::styled(if up { "● " } else { "○ " }, Style::default().fg(if up { Color::Green } else { DIM })),
+                    Span::styled(format!("{:<30}", m.label), row_style(on)),
+                    Span::styled(format!("{:<9}", size), Style::default().fg(DIM)),
+                    Span::styled(if i == app.chat_model { "current" } else { "" }, Style::default().fg(th().dim)),
+                ]));
+            }
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled("   ↑↓ / 1-9 pick · ⏎ switch (new chat) · esc close", Style::default().fg(DIM))));
+        }
+        PickKind::Effort => {
+            for (i, (e, d)) in EFFORTS.iter().enumerate() {
+                let on = i == p.idx;
+                lines.push(Line::from(vec![
+                    Span::styled(sel_row(on), Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
+                    Span::styled(format!("{:<8}", e), row_style(on)),
+                    Span::styled(d.to_string(), Style::default().fg(DIM)),
+                    Span::styled(if *e == app.cfg.effort { "   current" } else { "" }, Style::default().fg(th().dim)),
+                ]));
+            }
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled("   ↑↓ pick · ⏎ set · esc close", Style::default().fg(DIM))));
+        }
+        PickKind::Profile => {
+            for (i, (slug, pr)) in app.prof_list.iter().enumerate() {
+                let on = i == p.idx;
+                lines.push(Line::from(vec![
+                    Span::styled(sel_row(on), Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
+                    Span::styled(if *slug == app.cfg.profile { "★ " } else { "  " }, Style::default().fg(Color::Rgb(230, 190, 80))),
+                    Span::styled(format!("{:<12}", pr.title), row_style(on)),
+                    Span::styled(format!("{} · {}", pr.theme_name(), pr.art_name()), Style::default().fg(DIM)),
+                ]));
+            }
+            let on = p.idx >= app.prof_list.len();
+            lines.push(Line::from(vec![
+                Span::styled(sel_row(on), Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
+                Span::styled("  manage profiles…", if on { row_style(true) } else { Style::default().fg(th().accent) }),
+            ]));
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled("   ↑↓ pick · ⏎ switch · esc close", Style::default().fg(DIM))));
+        }
+        PickKind::Export => {
+            lines.push(Line::from(Span::styled("   Save the chat as Markdown to:", Style::default().fg(FG))));
+            lines.push(Line::from(""));
+            let avail = 50usize;
+            lines.push(Line::from(vec![
+                Span::styled(" ▌ ", Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
+                Span::styled(tail_fit(&p.input, avail), Style::default().fg(WHITE).add_modifier(Modifier::BOLD)),
+                Span::styled(if app.cursor_on() { "▌" } else { " " }, Style::default().fg(th().dim)),
+            ]));
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled("   type a path (~ ok) · ⏎ save · esc close", Style::default().fg(DIM))));
+        }
+    }
+    let w = 62u16;
+    let rect = centered_rect(w, lines.len() as u16 + 2, area);
+    f.render_widget(Clear, rect);
+    let block = Block::default()
+        .title(Span::styled(title, Style::default().fg(th().accent).add_modifier(Modifier::BOLD)))
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(th().dim))
+        .style(Style::default().bg(th().panel));
+    f.render_widget(Paragraph::new(lines).block(block), rect);
+}
+
 /// "Update available" popup, shown once at start when origin is newer.
 fn draw_update_modal(f: &mut Frame, area: Rect, app: &App) {
-    f.render_widget(
-        Block::default().style(Style::default().bg(th().backdrop)),
-        area,
-    );
+    blur(f, area);
     let new = app.update_avail.clone().unwrap_or_default();
     let key = |k: &str, what: &str| {
         Line::from(vec![
@@ -389,10 +484,7 @@ fn draw_update_modal(f: &mut Frame, area: Rect, app: &App) {
 
 /// Keys/shortcuts popup (F1 anywhere, `?` in the menu, `/keys` in chat).
 fn draw_keys_modal(f: &mut Frame, area: Rect, app: &App) {
-    f.render_widget(
-        Block::default().style(Style::default().bg(th().backdrop)),
-        area,
-    );
+    blur(f, area);
     let groups: &[(&str, &[(&str, &str)])] = &[
         (
             "MENU",

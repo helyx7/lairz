@@ -9,7 +9,7 @@
 </pre>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-1.2.0.0-ee2c2c">
+  <img alt="version" src="https://img.shields.io/badge/version-1.3.0.0-ee2c2c">
   <img alt="rust" src="https://img.shields.io/badge/rust-%E2%89%A51.88-ee2c2c?logo=rust&logoColor=white">
   <img alt="tui" src="https://img.shields.io/badge/TUI-ratatui-8c1818">
   <img alt="platform" src="https://img.shields.io/badge/linux-CachyOS%20%C2%B7%20Arch%20%C2%B7%20Fedora%20%C2%B7%20Debian%20%C2%B7%20NixOS-111111?logo=linux&logoColor=white">
@@ -143,16 +143,16 @@ Type `/` and a **command popup** opens above the input (like opencode / Claude C
 | `/help` (`/command`) | list commands |
 | `/clear` (`/new`) | clear the conversation (logo comes back) |
 | `/menu` (`/home`, `/back`) | back to the main menu |
-| `/model [n\|name]` | switch model (no arg: list) |
+| `/model [n\|name]` | switch model (no arg: picker popup) |
 | `/plan` · `/build` | plan mode · build mode (also `Shift-Tab`) |
 | `/copy` | copy the last answer |
 | `/retry` | ask the last question again |
 | `/undo` | remove the last exchange |
-| `/export [file]` (`/save`) | save the chat as Markdown (default `~/.local/share/lairz/exports/chat-<UTC time>.md`) |
+| `/export [file]` (`/save`) | save the chat as Markdown (no arg: popup with the default `~/.local/share/lairz/exports/chat-<UTC time>.md`) |
 | `/status` | model, port, server up/down, settings, version |
 | `/settings` (`/set`, `/config`) | settings popup |
-| `/effort [low\|medium\|high]` | reasoning effort (no arg: popup) |
-| `/profile [n\|name]` | profile manager, or switch profile |
+| `/effort [low\|medium\|high]` | reasoning effort (no arg: picker popup) |
+| `/profile [n\|name]` | switch profile (no arg: picker popup with "manage profiles…") |
 | `/keys` (`/shortcuts`) | keys popup |
 | `/skills` | (stub) |
 | `/exit` (`/quit`), `esc` | leave chat (back to menu) |
@@ -160,6 +160,8 @@ Type `/` and a **command popup** opens above the input (like opencode / Claude C
 The input cursor blinks (solid while you type); deleted text fades out from bright to dark red. A clean line under the input shows the full model name, backend and effort.
 
 While the model reasons the header shows `▍thinking…` (reasoning text is not displayed), then `▍streaming`. Press `esc` twice (within 3 s) to interrupt an answer; the hint sits bottom-right. Errors are explained: server not running (`x` in the menu starts it), still loading, or timed out.
+
+Commands that take an argument still accept it (`/model 2`, `/effort high`); used without one they open a **picker popup** in the middle of the screen with the chat faded behind it (`↑↓` or number keys, `⏎`, `esc`).
 
 **Plan / Build modes** — `Shift-Tab` (or `/plan`, `/build`) switches mode; the badge sits bottom-left. In **plan** mode each request carries a short system note asking the model for a numbered step-by-step plan (goal, steps, choices, risks) instead of the final code/answer; your prompt is marked `⏸`. **Build** is the normal mode.
 

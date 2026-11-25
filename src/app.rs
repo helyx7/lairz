@@ -125,6 +125,8 @@ pub struct App {
     pub esc_at: Option<std::time::Instant>,
     /// plan / build
     pub mode: ChatMode,
+    /// centered picker over the chat (/model, /effort, /profile, /export)
+    pub picker: Option<Picker>,
 }
 
 /// What the active profile looks like: header title, generated block logo,
@@ -181,6 +183,30 @@ impl ChatMode {
         }
     }
 }
+
+/// Which centered picker is open (commands that take an argument open one
+/// when used without it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickKind {
+    Model,
+    Effort,
+    Profile,
+    Export,
+}
+
+#[derive(Clone, Debug)]
+pub struct Picker {
+    pub kind: PickKind,
+    pub idx: usize,
+    /// text field (export path)
+    pub input: String,
+}
+
+pub const EFFORTS: [(&str, &str); 3] = [
+    ("low", "fast, short reasoning"),
+    ("medium", "balanced (default)"),
+    ("high", "think longer, best answers"),
+];
 
 /// System note sent with every request made in plan mode.
 pub const PLAN_NOTE: &str = "You are in PLAN mode. Think the request through, then answer with a clear, \
@@ -282,6 +308,15 @@ pub const COMMANDS: &[Command] = &[
     Command { name: "/skills", aliases: &[], args: "", desc: "skills (stub)" },
     Command { name: "/exit", aliases: &["/quit"], args: "", desc: "leave chat (back to menu)" },
 ];
+
+/// Show a path with ~ for the home folder.
+pub fn tilde(p: &std::path::Path) -> String {
+    let s = p.display().to_string();
+    match dirs::home_dir().map(|h| h.display().to_string()) {
+        Some(h) if s.starts_with(&h) => format!("~{}", &s[h.len()..]),
+        _ => s,
+    }
+}
 
 /// Turn a raw HTTP error into something actionable.
 pub fn friendly_err(e: &str, port: u16) -> String {
@@ -449,6 +484,7 @@ impl App {
             blink_epoch: std::time::Instant::now(),
             esc_at: None,
             mode: ChatMode::Build,
+            picker: None,
         }
     }
 
@@ -609,7 +645,10 @@ impl App {
             }
             "/profile" => {
                 if arg.is_empty() {
-                    self.open_profiles();
+                    let list = crate::profile::list();
+                    let idx = list.iter().position(|(s, _)| *s == self.cfg.profile).unwrap_or(0);
+                    self.prof_list = list;
+                    self.open_picker(PickKind::Profile, idx);
                 } else {
                     let list = crate::profile::list();
                     let hit = arg
@@ -636,23 +675,36 @@ impl App {
                     self.cfg.save();
                     self.sys(format!("effort → {arg}"));
                 } else {
-                    // no/invalid arg → open the settings modal
-                    self.chat_modal = true;
+                    // no/invalid arg → effort picker
+                    let idx = EFFORTS.iter().position(|e| e.0 == self.cfg.effort).unwrap_or(1);
+                    self.open_picker(PickKind::Effort, idx);
                 }
             }
             "/model" => {
                 if let Some(i) = self.resolve_model(arg) {
                     self.enter_chat(i);
+                } else if self.models.is_empty() {
+                    self.sys("no models in this profile (profiles → m to edit)".into());
                 } else {
-                    let names: Vec<String> =
-                        self.models.iter().enumerate().map(|(i, m)| format!("{}:{}", i + 1, m.name)).collect();
-                    self.sys(format!("models: {}", names.join("  ")));
+                    self.refresh_running();
+                    self.open_picker(PickKind::Model, self.chat_model);
                 }
             }
             "/copy" => match self.last_answer() {
                 Some(t) => self.copy_to_clipboard(&t),
                 None => self.sys("nothing to copy yet".into()),
             },
+            "/export" if arg.is_empty() => {
+                if self.last_user_idx().is_none() {
+                    self.sys("export failed: nothing to export yet".into());
+                } else {
+                    let path = tilde(&self.default_export_path());
+                    self.open_picker(PickKind::Export, 0);
+                    if let Some(p) = &mut self.picker {
+                        p.input = path;
+                    }
+                }
+            }
             "/export" => match self.export(arg) {
                 Ok(p) => {
                     self.sys(format!("saved → {p}"));
@@ -712,6 +764,64 @@ impl App {
         }
     }
 
+    pub fn open_picker(&mut self, kind: PickKind, idx: usize) {
+        self.picker = Some(Picker { kind, idx, input: String::new() });
+    }
+
+    /// Rows in the open picker.
+    pub fn picker_len(&self) -> usize {
+        match self.picker.as_ref().map(|p| p.kind) {
+            Some(PickKind::Model) => self.models.len(),
+            Some(PickKind::Effort) => EFFORTS.len(),
+            Some(PickKind::Profile) => self.prof_list.len() + 1, // + "manage profiles…"
+            _ => 0,
+        }
+    }
+
+    /// Enter in the picker.
+    pub fn picker_choose(&mut self) {
+        let Some(p) = self.picker.take() else { return };
+        match p.kind {
+            PickKind::Model => {
+                if p.idx < self.models.len() && p.idx != self.chat_model {
+                    self.enter_chat(p.idx);
+                    let label = self.models[p.idx].label.clone();
+                    self.toast(format!("✓ {label}"));
+                }
+            }
+            PickKind::Effort => {
+                let e = EFFORTS[p.idx.min(2)].0;
+                self.cfg.effort = e.to_string();
+                self.cfg.save();
+                self.toast(format!("✓ effort {e}"));
+            }
+            PickKind::Profile => {
+                if p.idx >= self.prof_list.len() {
+                    self.open_profiles();
+                } else {
+                    let slug = self.prof_list[p.idx].0.clone();
+                    if slug != self.cfg.profile {
+                        self.switch_profile(&slug);
+                    }
+                }
+            }
+            PickKind::Export => match self.export(p.input.trim()) {
+                Ok(path) => {
+                    self.sys(format!("saved → {path}"));
+                    self.toast("✓ chat exported");
+                }
+                Err(e) => {
+                    self.toast(format!("✗ {e}"));
+                    self.picker = Some(p); // keep it open to fix the path
+                }
+            },
+        }
+    }
+
+    fn default_export_path(&self) -> std::path::PathBuf {
+        crate::paths::data_dir().join("exports").join(format!("chat-{}.md", utc_stamp()))
+    }
+
     /// Index of the last user message (start of the last exchange).
     fn last_user_idx(&self) -> Option<usize> {
         self.msgs.iter().rposition(|m| m.role == Role::User)
@@ -751,8 +861,7 @@ impl App {
         }
         let home = dirs::home_dir().unwrap_or_else(|| ".".into());
         let path = if arg.is_empty() {
-            let dir = crate::paths::data_dir().join("exports");
-            dir.join(format!("chat-{}.md", utc_stamp()))
+            self.default_export_path()
         } else if let Some(rest) = arg.strip_prefix("~/") {
             home.join(rest)
         } else {
@@ -1440,6 +1549,27 @@ mod tests {
         assert!(friendly_err("http://x: status code 503", 8080).contains("loading"));
         assert!(friendly_err("Connection Failed: Connect error: Connection refused (os error 111)", 8080).contains(":8080"));
         assert_eq!(friendly_err("weird", 1), "error: weird");
+    }
+
+    #[test]
+    fn pickers_open_without_args() {
+        let mut a = app();
+        a.chat_command("/effort");
+        assert_eq!(a.picker.as_ref().unwrap().kind, PickKind::Effort);
+        a.picker.as_mut().unwrap().idx = 2;
+        a.picker_choose();
+        assert_eq!(a.cfg.effort, "high");
+        a.chat_command("/effort low"); // args still work
+        assert_eq!(a.cfg.effort, "low");
+        assert!(a.picker.is_none());
+        a.chat_command("/model");
+        assert_eq!(a.picker.as_ref().unwrap().kind, PickKind::Model);
+        a.picker = None;
+        a.chat_command("/export"); // nothing to export: no picker
+        assert!(a.picker.is_none());
+        turn(&mut a, "q", "a");
+        a.chat_command("/export");
+        assert!(a.picker.as_ref().unwrap().input.ends_with(".md"));
     }
 
     #[test]

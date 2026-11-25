@@ -411,6 +411,52 @@ fn handle_chat_key(app: &mut App, k: KeyEvent) {
     app.blink_epoch = std::time::Instant::now(); // cursor solid while typing
     let shift = k.modifiers.contains(KeyModifiers::SHIFT);
     let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+    // picker (/model /effort /profile /export without args) captures keys
+    if app.picker.is_some() {
+        let n = app.picker_len();
+        let typing = app.picker.as_ref().is_some_and(|p| p.kind == app::PickKind::Export);
+        match code {
+            KeyCode::Esc => app.picker = None,
+            KeyCode::Enter => app.picker_choose(),
+            KeyCode::Up if n > 0 => {
+                if let Some(p) = &mut app.picker {
+                    p.idx = (p.idx + n - 1) % n;
+                }
+            }
+            KeyCode::Down if n > 0 => {
+                if let Some(p) = &mut app.picker {
+                    p.idx = (p.idx + 1) % n;
+                }
+            }
+            KeyCode::Char(c) if c.is_ascii_digit() && !typing => {
+                // number keys pick directly
+                let i = (c as u8 - b'0') as usize;
+                if i >= 1 && i <= n {
+                    if let Some(p) = &mut app.picker {
+                        p.idx = i - 1;
+                    }
+                    app.picker_choose();
+                }
+            }
+            KeyCode::Backspace if typing => {
+                if let Some(p) = &mut app.picker {
+                    p.input.pop();
+                }
+            }
+            KeyCode::Char('u') if typing && ctrl => {
+                if let Some(p) = &mut app.picker {
+                    p.input.clear();
+                }
+            }
+            KeyCode::Char(c) if typing => {
+                if let Some(p) = &mut app.picker {
+                    p.input.push(c);
+                }
+            }
+            _ => {}
+        }
+        return;
+    }
     // settings modal captures keys first
     if app.chat_modal {
         match code {
