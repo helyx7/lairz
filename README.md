@@ -9,7 +9,7 @@
 </pre>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-1.0.0.0-ee2c2c">
+  <img alt="version" src="https://img.shields.io/badge/version-1.1.0.0-ee2c2c">
   <img alt="rust" src="https://img.shields.io/badge/rust-%E2%89%A51.88-ee2c2c?logo=rust&logoColor=white">
   <img alt="tui" src="https://img.shields.io/badge/TUI-ratatui-8c1818">
   <img alt="platform" src="https://img.shields.io/badge/linux-CachyOS%20%C2%B7%20Arch%20%C2%B7%20Fedora%20%C2%B7%20Debian%20%C2%B7%20NixOS-111111?logo=linux&logoColor=white">
@@ -158,7 +158,7 @@ Type `/` and a **command popup** opens above the input (like opencode / Claude C
 
 The input cursor blinks (solid while you type); deleted text fades out from bright to dark red. A clean line under the input shows the full model name, backend and effort.
 
-While the model reasons the header shows `▍thinking…` (reasoning text is not displayed), then `▍streaming`. `esc` stops an answer. Errors are explained: server not running (`x` in the menu starts it), still loading, or timed out.
+While the model reasons the header shows `▍thinking…` (reasoning text is not displayed), then `▍streaming`. Press `esc` twice (within 3 s) to interrupt an answer; the hint sits bottom-right. Errors are explained: server not running (`x` in the menu starts it), still loading, or timed out.
 
 **Scrolling** works like opencode / Claude Code: the transcript follows new tokens; scroll up and it stays put while the model keeps writing. A `↓ N more lines · End to jump` hint sits on the input box and a thin scrollbar on the right.
 
@@ -182,7 +182,7 @@ The logo and model name always open the transcript: scroll up (or `Home`) to see
 | | `↑` / `↓` | previous / next sent message |
 | | `←` `→` · `Ctrl-A` `Ctrl-E` | move cursor · line start / end |
 | | `Del` · `Ctrl-W` · `Ctrl-U` | delete forward · delete word · clear input |
-| | `esc` (while answering) | stop generation |
+| | `esc` `esc` (while answering, within 3 s) | interrupt the answer |
 | | mouse drag | select + copy |
 | | mouse wheel | scroll (lines per tick in settings) |
 | | `PgUp` / `PgDn` | scroll a page |
