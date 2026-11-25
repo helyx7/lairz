@@ -408,6 +408,7 @@ fn draw_keys_modal(f: &mut Frame, area: Rect, app: &App) {
             "CHAT",
             &[
                 ("⏎ · /", "send · command popup"),
+                ("Shift-Tab", "plan / build mode"),
                 ("↑ ↓", "previous / next message"),
                 ("← → · Ctrl-A/E", "cursor · line start/end"),
                 ("Ctrl-W · Ctrl-U", "delete word · clear input"),
@@ -605,7 +606,12 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
             match msg.role {
                 Role::User => {
                     for (i, l) in wrap(&msg.text, w.saturating_sub(2)).into_iter().enumerate() {
-                        let prefix = if i == 0 { "❯ " } else { "  " };
+                        // plan-mode prompts get a pause mark instead of the arrow
+                        let prefix = match (i, msg.plan) {
+                            (0, true) => "⏸ ",
+                            (0, false) => "❯ ",
+                            _ => "  ",
+                        };
                         lines.push(Line::from(vec![
                             Span::styled(prefix, Style::default().fg(th().accent)),
                             Span::styled(l, Style::default().fg(WHITE).add_modifier(Modifier::BOLD)),
@@ -726,8 +732,14 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(Paragraph::new(input_line).block(input_block), chunks[2]);
 
     // under the input: full model name · backend · effort (left), hints (right)
+    let mode = match app.mode {
+        crate::app::ChatMode::Plan => Span::styled("  ⏸ plan mode ", Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
+        crate::app::ChatMode::Build => Span::styled("  ▶ build ", Style::default().fg(DIM)),
+    };
     let info = Line::from(vec![
-        Span::styled(format!("  {}", m.label), Style::default().fg(FG)),
+        mode,
+        Span::styled(" · ", Style::default().fg(DIM)),
+        Span::styled(m.label.clone(), Style::default().fg(FG)),
         Span::styled(format!("  ·  {}", m.backend.tag()), Style::default().fg(DIM)),
         Span::styled("  ·  effort ", Style::default().fg(DIM)),
         Span::styled(app.cfg.effort.clone(), Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
@@ -747,6 +759,8 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
         Line::from(vec![
             Span::styled("/", Style::default().fg(FG)),
             Span::styled(" commands  ·  ", Style::default().fg(DIM)),
+            Span::styled("⇧⇥", Style::default().fg(FG)),
+            Span::styled(" mode  ·  ", Style::default().fg(DIM)),
             Span::styled("esc", Style::default().fg(FG)),
             Span::styled(" menu  ", Style::default().fg(DIM)),
         ])

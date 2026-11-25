@@ -461,6 +461,8 @@ fn handle_chat_key(app: &mut App, k: KeyEvent) {
         }
     }
     match code {
+        // Shift+Tab cycles plan / build
+        KeyCode::BackTab => app.cycle_mode(),
         // --- transcript scrolling (works while streaming too) ---
         KeyCode::PageUp => app.scroll_up(app.page()),
         KeyCode::PageDown => app.scroll_down(app.page()),
