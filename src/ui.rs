@@ -192,6 +192,7 @@ fn setting_rows(c: &crate::config::Config) -> Vec<(&'static str, String, &'stati
         ("color", c.color.clone(), "on · off · auto"),
         ("wheel scroll", c.scroll_lines.to_string(), "lines per tick"),
         ("update check", c.update_check.clone(), "on · off (at start)"),
+        ("think preview", c.think_preview.clone(), "mini · medium · off"),
     ]
 }
 
@@ -501,6 +502,7 @@ fn draw_keys_modal(f: &mut Frame, area: Rect, app: &App) {
             &[
                 ("⏎ · /", "send · command popup"),
                 ("Shift-Tab", "plan / build mode"),
+                ("Ctrl-O", "expand / collapse thinking"),
                 ("↑ ↓", "previous / next message"),
                 ("← → · Ctrl-A/E", "cursor · line start/end"),
                 ("Ctrl-W · Ctrl-U", "delete word · clear input"),
@@ -689,10 +691,13 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
     // the logo + model name always open the transcript (like Claude Code's
     // header): it scrolls with the conversation and comes back after /clear
     let mut lines: Vec<Line> = welcome_lines(&app.look, &m.label);
+    let n_msgs = app.msgs.len();
     if app.msgs.iter().any(|x| !x.text.is_empty()) {
         lines.push(Line::from(""));
-        for msg in &app.msgs {
-            if msg.text.is_empty() {
+        for (mi, msg) in app.msgs.iter().enumerate() {
+            // the answer being streamed is shown even before its first token
+            let live = app.streaming && mi + 1 == n_msgs && msg.role == Role::Assistant;
+            if msg.text.is_empty() && msg.thinking.is_empty() && !live {
                 continue;
             }
             match msg.role {
@@ -711,9 +716,7 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
                     }
                 }
                 Role::Assistant => {
-                    for l in wrap(&msg.text, w) {
-                        lines.push(Line::from(Span::styled(l, Style::default().fg(FG))));
-                    }
+                    lines.extend(assistant_lines(app, msg, live, w));
                 }
                 Role::System => {
                     for l in wrap(&msg.text, w) {
@@ -964,29 +967,124 @@ pub fn tail_fit(s: &str, w: usize) -> String {
     out.into_iter().rev().collect()
 }
 
-/// Smooth delete animation for the ghost text at progress t (0..1):
-/// each char fades on an ease-out curve, chars farther from the cursor
-/// start a little later (stagger), and the run collapses from its far end
-/// one char at a time so the text after it slides back instead of jumping.
+/// Rotating, bouncing X (loading animation): frame-based, themed colors.
+pub(crate) fn spinner(app: &App) -> Vec<Span<'static>> {
+    const TRACK: usize = 5;
+    let frame = (app.anim_epoch.elapsed().as_millis() / 110) as usize;
+    // bounce 0..TRACK-1..0 while turning × ↔ + (a 45° turn per frame)
+    let period = 2 * (TRACK - 1);
+    let p = frame % period;
+    let pos = if p < TRACK { p } else { period - p };
+    let glyph = ["✕", "✚"][frame % 2];
+    let col = th().grad(frame % 8, 8);
+    vec![
+        Span::raw(" ".repeat(pos)),
+        Span::styled(glyph, Style::default().fg(col).add_modifier(Modifier::BOLD)),
+        Span::raw(" ".repeat(TRACK - 1 - pos)),
+    ]
+}
+
+fn secs(ms: u128) -> String {
+    if ms < 10_000 {
+        format!("{:.1}s", ms as f64 / 1000.0)
+    } else {
+        format!("{}s", ms / 1000)
+    }
+}
+
+/// An assistant message: thinking (live preview → collapsed line, or the
+/// full text with Ctrl-O), the answer, and the spinner while it streams.
+fn assistant_lines(app: &App, msg: &crate::app::Msg, live: bool, w: usize) -> Vec<Line<'static>> {
+    let mut out: Vec<Line<'static>> = Vec::new();
+    let think_style = Style::default().fg(Color::Rgb(128, 128, 128)).add_modifier(Modifier::ITALIC);
+    let gutter = || Span::styled("  │ ", Style::default().fg(th().rule));
+    let thinking_now = live && msg.text.is_empty() && !msg.thinking.is_empty();
+    if thinking_now {
+        // spinner + live preview of the last few thinking lines
+        let mut head = spinner(app);
+        head.push(Span::styled(
+            format!(" thinking · {}", secs(msg.started.elapsed().as_millis())),
+            Style::default().fg(th().accent).add_modifier(Modifier::BOLD),
+        ));
+        out.push(Line::from(head));
+        let rows = match app.cfg.think_preview.as_str() {
+            "off" => 0,
+            "medium" => 5,
+            _ => 2,
+        };
+        if rows > 0 {
+            // only the tail matters: wrap the last ~4 KB
+            let t = &msg.thinking;
+            let start = t.char_indices().rev().nth(4000).map_or(0, |(i, _)| i);
+            let wrapped: Vec<String> = wrap(t[start..].trim(), w.saturating_sub(4)).into_iter().filter(|l| !l.trim().is_empty()).collect();
+            for l in wrapped.iter().skip(wrapped.len().saturating_sub(rows)) {
+                out.push(Line::from(vec![gutter(), Span::styled(l.clone(), think_style)]));
+            }
+        }
+    } else if !msg.thinking.is_empty() {
+        // finished thinking: one collapsed line (Ctrl-O shows all)
+        let took = msg.think_ms.map(secs).unwrap_or_default();
+        out.push(Line::from(vec![
+            Span::styled("✕ ", Style::default().fg(th().dim)),
+            Span::styled(format!("thought for {took}"), Style::default().fg(Color::Rgb(128, 128, 128))),
+            Span::styled(if app.show_thinking { "  · ctrl-o hide" } else { "  · ctrl-o show" }, Style::default().fg(DIM)),
+        ]));
+        if app.show_thinking {
+            for l in wrap(msg.thinking.trim(), w.saturating_sub(4)) {
+                out.push(Line::from(vec![gutter(), Span::styled(l, think_style)]));
+            }
+        }
+    }
+    if !msg.text.is_empty() {
+        for l in wrap(&msg.text, w) {
+            out.push(Line::from(Span::styled(l, Style::default().fg(FG))));
+        }
+    }
+    if live && !thinking_now {
+        // waiting for the first token, or writing the answer
+        let what = if msg.text.is_empty() { "waiting" } else { "writing" };
+        let mut sp = spinner(app);
+        sp.push(Span::styled(
+            format!(" {what} · {}", secs(msg.started.elapsed().as_millis())),
+            Style::default().fg(th().dim),
+        ));
+        out.push(Line::from(sp));
+    }
+    out
+}
+
+/// Dissolve delete animation for the ghost text at progress t (0..1):
+/// each deleted letter breaks into blocks ▓ → ▒ → ░ and crumbles away while
+/// fading. Letters start at slightly different moments (a fixed per-letter
+/// jitter) so it looks like crumbling, and finished letters at the far end
+/// drop off so the text after the cursor slides back smoothly.
 fn ghost_spans(text: &str, t: f64) -> Vec<Span<'static>> {
     let chars: Vec<char> = text.chars().collect();
     let n = chars.len();
-    if n == 0 {
+    if n == 0 || t >= 1.0 {
         return Vec::new();
     }
-    let ease_out = |x: f64| 1.0 - (1.0 - x.clamp(0.0, 1.0)).powi(3);
-    let ease_in = |x: f64| x.clamp(0.0, 1.0).powi(2);
-    // collapse starts at 35% and is done at 100%
-    let keep = ((n as f64) * (1.0 - ease_in((t - 0.35) / 0.65))).ceil() as usize;
-    chars
-        .iter()
-        .take(keep.min(n))
-        .enumerate()
-        .map(|(i, c)| {
-            let delay = 0.25 * i as f64 / n.max(1) as f64;
-            let local = ease_out((t - delay) / (1.0 - delay));
-            Span::styled(c.to_string(), Style::default().fg(th().fade(local)))
-        })
+    // stable pseudo-random jitter per letter (0..0.3)
+    let jitter = |i: usize| ((i.wrapping_mul(2654435761) >> 7) % 100) as f64 / 100.0 * 0.3;
+    let stage = |i: usize| -> (char, f64) {
+        let local = ((t - jitter(i)) / 0.7).clamp(0.0, 1.0);
+        let g = match local {
+            x if x < 0.12 => chars[i],
+            x if x < 0.38 => '▓',
+            x if x < 0.62 => '▒',
+            x if x < 0.86 => '░',
+            _ => ' ',
+        };
+        (g, local)
+    };
+    let mut cells: Vec<(char, f64)> = (0..n).map(stage).collect();
+    // gone letters at the end drop off (text after the cursor slides back)
+    while cells.last().is_some_and(|c| c.0 == ' ') {
+        cells.pop();
+    }
+    cells
+        .into_iter()
+        .map(|(c, local)| Span::styled(c.to_string(), Style::default().fg(th().fade(local))))
         .collect()
 }
 
@@ -1085,9 +1183,11 @@ mod tests {
         assert_eq!(tail_fit("日本語", 4), "本語");
         assert_eq!(head_fit("abcdef", 3), "abc");
         assert_eq!(head_fit("日本語", 5), "日本");
-        // delete animation: full at start, shrinking, gone at the end
-        assert_eq!(ghost_spans("abcd", 0.0).len(), 4);
-        assert!(ghost_spans("abcd", 0.8).len() < 4);
+        // dissolve: letters at start, blocks midway, gone at the end
+        let txt = |v: Vec<Span>| v.iter().map(|s| s.content.to_string()).collect::<String>();
+        assert_eq!(txt(ghost_spans("abcd", 0.0)), "abcd");
+        assert!(txt(ghost_spans("abcd", 0.45)).chars().any(|c| "▓▒░".contains(c)));
+        assert!(ghost_spans("abcd", 0.99).len() < 4);
         assert!(ghost_spans("abcd", 1.0).is_empty());
     }
 }
