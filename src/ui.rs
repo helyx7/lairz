@@ -51,7 +51,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(app.look.logo.len() as u16 + 1), // logo + shadow row
+            Constraint::Length(menu_logo_height(app)), // logo + shadow, art beside
             Constraint::Length(2),                      // subtitle + rule
             Constraint::Min(0),
             Constraint::Length(2),
@@ -76,25 +76,50 @@ pub fn draw(f: &mut Frame, app: &App) {
     draw_toast(f, area, app);
 }
 
+/// Rows the menu logo block needs: logo + shadow, or the art if taller.
+fn menu_logo_height(app: &App) -> u16 {
+    (app.look.logo.len() + 1).max(app.look.art.len()) as u16
+}
+
+/// Menu header: block logo (menu ramp colors + 3D shadow) with the
+/// profile's art beside it, both vertically centered — like the chat.
 fn draw_logo(f: &mut Frame, area: Rect, app: &App) {
     let logo = &app.look.logo;
-    let mut lines: Vec<Line> = Vec::new();
-    for (i, row) in logo.iter().enumerate() {
-        let c = th().ramp[i.min(4)];
-        lines.push(Line::from(Span::styled(
-            format!("  {row}"),
-            Style::default().fg(c).add_modifier(Modifier::BOLD),
-        )));
-    }
+    let art = &app.look.art;
+    let mut block: Vec<(String, Color)> = logo
+        .iter()
+        .enumerate()
+        .map(|(i, row)| (row.clone(), th().ramp[i.min(4)]))
+        .collect();
     // 3D base: a thin reflected shadow of the bottom row
     let shadow: String = logo
         .last()
         .map(|r| r.chars().map(|ch| if ch == '█' { '▀' } else { ' ' }).collect())
         .unwrap_or_default();
-    lines.push(Line::from(Span::styled(
-        format!("  {shadow}"),
-        Style::default().fg(th().shadow),
-    )));
+    block.push((shadow, th().shadow));
+    let total = block.len().max(art.len());
+    let (b_off, a_off) = ((total - block.len()) / 2, (total - art.len()) / 2);
+    let bw = logo.iter().map(|r| r.chars().count()).max().unwrap_or(0);
+    let mut lines: Vec<Line> = Vec::new();
+    for r in 0..total {
+        let (txt, col) = if r >= b_off && r < b_off + block.len() {
+            block[r - b_off].clone()
+        } else {
+            (String::new(), FG)
+        };
+        let mut spans = vec![Span::styled(
+            format!("  {txt:<bw$}"),
+            Style::default().fg(col).add_modifier(if col == th().shadow { Modifier::empty() } else { Modifier::BOLD }),
+        )];
+        if r >= a_off && r < a_off + art.len() {
+            spans.push(Span::raw("   "));
+            spans.push(Span::styled(
+                art[r - a_off].clone(),
+                Style::default().fg(logo_color(r - a_off, art.len())).add_modifier(Modifier::BOLD),
+            ));
+        }
+        lines.push(Line::from(spans));
+    }
     f.render_widget(Paragraph::new(lines), area);
 }
 
