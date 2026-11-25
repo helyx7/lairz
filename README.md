@@ -10,7 +10,7 @@
 </pre>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-0.6.2.0-ee2c2c">
+  <img alt="version" src="https://img.shields.io/badge/version-0.7.0.0-ee2c2c">
   <img alt="rust" src="https://img.shields.io/badge/rust-%E2%89%A51.88-ee2c2c?logo=rust&logoColor=white">
   <img alt="tui" src="https://img.shields.io/badge/TUI-ratatui-8c1818">
   <img alt="platform" src="https://img.shields.io/badge/linux-CachyOS%20%C2%B7%20Arch%20%C2%B7%20Fedora%20%C2%B7%20Debian%20%C2%B7%20NixOS-111111?logo=linux&logoColor=white">
@@ -57,7 +57,8 @@ Fast Rust TUI · red 3D logo · no backgrounds · chat, server control and live 
 - **Server control** — `x` start/stop, `R` restart (systemd `--user` units).
 - **Settings** — effort, context, threads, temperature, reasoning, color, wheel scroll speed, update check. Screen + in-chat popup.
 - **Stats** — GPU VRAM/util/temp (nvidia-smi), running servers, model presence + size.
-- **Popups** — keys (`F1`), settings (`/settings`), update available (on start).
+- **Popups** — keys (`F1`), settings (`/settings`), update available (on start), copy toast.
+- **Select = copy** — drag in the chat to select, release to copy (no `Shift`).
 - **Fast** — sizes read once from fs metadata; only GPU/server probes run live.
 - **Two backends** — `llama.cpp` (GGUF) and `transformers` (see [Models](#models)).
 
@@ -135,7 +136,9 @@ Selecting a llama.cpp model opens a **full-screen in-TUI chat**. It streams from
 
 **Scrolling** works like opencode / Claude Code: the transcript follows new tokens; scroll up and it stays put while the model keeps writing. A `↓ N more lines · End to jump` hint sits on the input box and a thin scrollbar on the right.
 
-Mouse capture is on, so hold `Shift` while dragging to select text (kitty and most terminals).
+**Select = copy:** click and drag over the transcript (no `Shift` needed). Releasing the mouse copies the text and a small `✓ copied N chars` toast pops up. Dragging past the top or bottom edge scrolls. A plain click or any key clears the highlight. Copy goes through the terminal (OSC 52: kitty, foot, wezterm, alacritty, ghostty) and also `wl-copy` / `xclip` / `xsel` when installed.
+
+The logo and model name always open the transcript: scroll up (or `Home`) to see them again; `/clear` brings them back.
 
 ## Keys
 
@@ -151,6 +154,7 @@ Mouse capture is on, so hold `Shift` while dragging to select text (kitty and mo
 | chat | `⏎` | send |
 | | `↑` / `↓` | previous / next sent message |
 | | `Ctrl-U` | clear input |
+| | mouse drag | select + copy |
 | | mouse wheel | scroll (lines per tick in settings) |
 | | `PgUp` / `PgDn` | scroll a page |
 | | `Shift-↑` / `Shift-↓` | scroll a line |
@@ -235,6 +239,7 @@ src/
   app.rs       state, screens, chat, scrolling, history
   ui.rs        ratatui rendering (logo, menu, settings, stats, chat, popups)
   update.rs    source checkout lookup + background update check
+  clipboard.rs OSC 52 + wl-copy/xclip/xsel copy (no extra crates)
   stream.rs    streaming chat worker (OpenAI API)
   chat.rs      plain-terminal header (transformers path)
   config.rs    ~/.config/zoko57/config.toml
