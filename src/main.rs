@@ -126,10 +126,8 @@ fn main() -> io::Result<()> {
 
 /// Where `lairz update` installs the binary: `$LAIRZ_BIN` or `~/.local/bin/lairz`.
 fn install_dest() -> std::path::PathBuf {
-    for var in ["LAIRZ_BIN", "ZOKO_BIN"] {
-        if let Ok(p) = std::env::var(var) {
-            return p.into();
-        }
+    if let Ok(p) = std::env::var("LAIRZ_BIN") {
+        return p.into();
     }
     dirs::home_dir()
         .unwrap_or_else(|| ".".into())
