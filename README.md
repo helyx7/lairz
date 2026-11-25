@@ -10,7 +10,7 @@
 </pre>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-0.5.8.0-ee2c2c">
+  <img alt="version" src="https://img.shields.io/badge/version-0.5.9.0-ee2c2c">
   <img alt="rust" src="https://img.shields.io/badge/rust-1.100-ee2c2c?logo=rust&logoColor=white">
   <img alt="tui" src="https://img.shields.io/badge/TUI-ratatui-8c1818">
   <img alt="platform" src="https://img.shields.io/badge/platform-Linux-111111?logo=linux&logoColor=white">
@@ -26,7 +26,7 @@ Launch with `z0k0` (or `zoko`): a full-screen menu to chat with local models, tu
 - **Menu** — live `●`/`○` per model (server up/down) with port + real on-disk size; `⏎` to chat. Arrow keys / `j`/`k`.
 - **Server control** — `x` start/stop the selected model's server, `R` restart (systemd `--user` units). Status refreshes on a timer.
 - **VRAM-safe chat** — if a model's server is running when you open its chat, Zoko57 stops it first (8 GB GPU can't hold the model twice), then restarts it on return.
-- **Settings** — effort (low/medium/high), context, threads, temperature, reasoning, color. `◂`/`▸` to change; saved to `~/.config/zoko57/config.toml`.
+- **Settings** — effort (low/medium/high), context, threads, temperature, reasoning, color, wheel scroll speed. `◂`/`▸` to change; saved to `~/.config/zoko57/config.toml`.
 - **Stats** — live GPU + VRAM/util/temp (nvidia-smi), running llama.cpp servers, model presence + size.
 - **Fast** — sizes read from fs metadata once at start (no `du`); only GPU/server probes run live.
 - **Two backends**:
@@ -50,6 +50,7 @@ Selecting a llama.cpp model opens a **full-screen in-TUI chat** (no drop to a pl
 | command | action |
 |---------|--------|
 | `/help`, `/command` | list commands |
+| `/keys` | keys popup (also `F1` anywhere, `?` in the menu) |
 | `/clear` | clear the conversation |
 | `/effort <low\|medium\|high>` | set reasoning effort |
 | `/model <n\|name>` | switch model |
@@ -66,6 +67,8 @@ The transcript follows new tokens automatically. Scroll up and it stays put whil
 | `PgUp` / `PgDn` | scroll a page |
 | `Shift-↑` / `Shift-↓` | scroll a line |
 | `Home` / `End` | top / back to bottom (follow) |
+
+Input: `↑`/`↓` recall previous messages, `Ctrl-U` clears the line. Pasting multi-line text inserts it as one line (it never sends early).
 
 Mouse capture is on, so hold `Shift` while dragging to select text in kitty and most terminals.
 

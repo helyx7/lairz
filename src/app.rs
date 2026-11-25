@@ -59,6 +59,12 @@ pub struct App {
     pub scroll_top: Option<usize>,
     /// (total lines, visible height) from the last chat draw, used to clamp scrolling
     pub chat_view: std::cell::Cell<(usize, usize)>,
+    /// keys/help popup open (any screen)
+    pub help_open: bool,
+    /// previously sent chat lines (Up/Down recall), oldest first
+    pub history: Vec<String>,
+    /// position while browsing history; None = editing a fresh line
+    pub hist_idx: Option<usize>,
 }
 
 pub const PLACEHOLDERS: &[&str] = &[
@@ -70,7 +76,7 @@ pub const PLACEHOLDERS: &[&str] = &[
     "/clear to reset chat",
 ];
 
-pub const SETTINGS_FIELDS: usize = 6;
+pub const SETTINGS_FIELDS: usize = 7;
 
 impl App {
     pub fn new() -> Self {
@@ -110,6 +116,9 @@ impl App {
             chat_modal: false,
             scroll_top: None,
             chat_view: std::cell::Cell::new((0, 0)),
+            help_open: false,
+            history: Vec::new(),
+            hist_idx: None,
         };
         // preselect the last-used model
         if !app.cfg.last_model.is_empty() {
@@ -250,8 +259,11 @@ impl App {
             "/help" | "/command" | "/commands" => {
                 self.msgs.push(Msg {
                     role: Role::System,
-                    text: "commands: /clear  /help  /settings  /effort <low|medium|high>  /model <n|name>  /skills  /exit".into(),
+                    text: "commands: /clear  /help  /keys  /settings  /effort <low|medium|high>  /model <n|name>  /skills  /exit".into(),
                 });
+            }
+            "/keys" | "/shortcuts" => {
+                self.help_open = true;
             }
             "/settings" | "/set" => {
                 self.chat_modal = true;
@@ -287,6 +299,42 @@ impl App {
     fn sys(&mut self, text: String) {
         self.msgs.push(Msg { role: Role::System, text });
         self.scroll_top = None; // show the new system line
+    }
+
+    // --- input history ---
+
+    /// Remember a sent line (skips repeats of the last entry).
+    pub fn remember(&mut self, line: &str) {
+        if !line.is_empty() && self.history.last().map(|s| s.as_str()) != Some(line) {
+            self.history.push(line.to_string());
+        }
+        self.hist_idx = None;
+    }
+
+    pub fn history_prev(&mut self) {
+        if self.history.is_empty() {
+            return;
+        }
+        let i = match self.hist_idx {
+            None => self.history.len() - 1,
+            Some(i) => i.saturating_sub(1),
+        };
+        self.hist_idx = Some(i);
+        self.input = self.history[i].clone();
+    }
+
+    pub fn history_next(&mut self) {
+        match self.hist_idx {
+            Some(i) if i + 1 < self.history.len() => {
+                self.hist_idx = Some(i + 1);
+                self.input = self.history[i + 1].clone();
+            }
+            Some(_) => {
+                self.hist_idx = None;
+                self.input.clear();
+            }
+            None => {}
+        }
     }
 
     // --- chat scrolling ---
@@ -461,6 +509,10 @@ impl App {
             }
             4 => cycle(&mut self.cfg.reasoning, &["on", "off", "auto"], dir),
             5 => cycle(&mut self.cfg.color, &["on", "off", "auto"], dir),
+            6 => {
+                let v = self.cfg.scroll_lines as i64 + dir as i64;
+                self.cfg.scroll_lines = v.clamp(1, 10) as u32;
+            }
             _ => {}
         }
         self.cfg.save();

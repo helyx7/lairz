@@ -18,7 +18,7 @@ use app::{App, Screen};
 use crossterm::{
     event::{
         self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
-        KeyModifiers, MouseEventKind,
+        KeyModifiers, MouseEventKind, EnableBracketedPaste, DisableBracketedPaste,
     },
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
@@ -29,13 +29,10 @@ use std::time::Duration;
 
 type Term = Terminal<CrosstermBackend<Stdout>>;
 
-/// Lines moved per mouse-wheel tick in the chat.
-const SCROLL_LINES: usize = 3;
-
 fn setup() -> io::Result<Term> {
     enable_raw_mode()?;
     let mut out = io::stdout();
-    execute!(out, EnterAlternateScreen, EnableMouseCapture)?;
+    execute!(out, EnterAlternateScreen, EnableMouseCapture, EnableBracketedPaste)?;
     Terminal::new(CrosstermBackend::new(out))
 }
 
@@ -44,7 +41,8 @@ fn teardown(term: &mut Term) -> io::Result<()> {
     execute!(
         term.backend_mut(),
         LeaveAlternateScreen,
-        DisableMouseCapture
+        DisableMouseCapture,
+        DisableBracketedPaste
     )?;
     term.show_cursor()
 }
@@ -71,7 +69,12 @@ fn main() -> io::Result<()> {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let _ = disable_raw_mode();
-        let _ = execute!(io::stdout(), LeaveAlternateScreen, DisableMouseCapture);
+        let _ = execute!(
+            io::stdout(),
+            LeaveAlternateScreen,
+            DisableMouseCapture,
+            DisableBracketedPaste
+        );
         default_hook(info);
     }));
 
@@ -167,11 +170,23 @@ fn run(term: &mut Term, app: &mut App) -> io::Result<()> {
                     handle_key(app, k);
                 }
                 // mouse wheel scrolls the chat transcript
-                Event::Mouse(m) if app.screen == Screen::Chat && !app.chat_modal => match m.kind {
-                    MouseEventKind::ScrollUp => app.scroll_up(SCROLL_LINES),
-                    MouseEventKind::ScrollDown => app.scroll_down(SCROLL_LINES),
-                    _ => {}
-                },
+                Event::Mouse(m) if app.screen == Screen::Chat && !app.chat_modal => {
+                    let n = app.cfg.scroll_lines.max(1) as usize;
+                    match m.kind {
+                        MouseEventKind::ScrollUp => app.scroll_up(n),
+                        MouseEventKind::ScrollDown => app.scroll_down(n),
+                        _ => {}
+                    }
+                }
+                // bracketed paste: insert as text so a pasted newline never sends early
+                Event::Paste(text) if app.screen == Screen::Chat && !app.chat_modal && !app.streaming => {
+                    let clean: String = text
+                        .replace("\r\n", "\n")
+                        .chars()
+                        .map(|c| if c == '\n' || c == '\r' || c == '\t' { ' ' } else { c })
+                        .collect();
+                    app.input.push_str(&clean);
+                }
                 _ => {}
             }
         } else {
@@ -186,6 +201,17 @@ fn run(term: &mut Term, app: &mut App) -> io::Result<()> {
 
 fn handle_key(app: &mut App, k: KeyEvent) {
     let code = k.code;
+    // keys popup captures everything until closed
+    if app.help_open {
+        if matches!(code, KeyCode::Esc | KeyCode::F(1) | KeyCode::Char('?') | KeyCode::Char('q') | KeyCode::Enter) {
+            app.help_open = false;
+        }
+        return;
+    }
+    if code == KeyCode::F(1) {
+        app.help_open = true;
+        return;
+    }
     // Chat has its own key handling (typing), so branch before the global 'q'.
     if app.screen == Screen::Chat {
         handle_chat_key(app, k);
@@ -214,6 +240,7 @@ fn handle_key(app: &mut App, k: KeyEvent) {
                 app.server_action(if running { "stop" } else { "start" });
             }
             KeyCode::Char('R') => app.server_action("restart"),
+            KeyCode::Char('?') => app.help_open = true,
             KeyCode::Char(c @ '1'..='9') => {
                 let idx = (c as u8 - b'1') as usize;
                 if idx < app.models.len() {
@@ -243,6 +270,7 @@ fn handle_key(app: &mut App, k: KeyEvent) {
 fn handle_chat_key(app: &mut App, k: KeyEvent) {
     let code = k.code;
     let shift = k.modifiers.contains(KeyModifiers::SHIFT);
+    let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
     // settings modal captures keys first
     if app.chat_modal {
         match code {
@@ -263,12 +291,24 @@ fn handle_chat_key(app: &mut App, k: KeyEvent) {
         KeyCode::Down if shift => app.scroll_down(1),
         KeyCode::Home => app.scroll_to_top(),
         KeyCode::End => app.scroll_to_bottom(),
+        // input history (plain Up/Down), like a shell
+        KeyCode::Up if !app.streaming => app.history_prev(),
+        KeyCode::Down if !app.streaming => app.history_next(),
+        // Ctrl-U clears the input line
+        KeyCode::Char('u') if ctrl => {
+            if !app.streaming {
+                app.input.clear();
+                app.hist_idx = None;
+                app.ph_idx = app.ph_idx.wrapping_add(1);
+            }
+        }
         KeyCode::Esc => app.screen = Screen::Menu,
         KeyCode::Enter => {
             if app.streaming {
                 return;
             }
             let line = app.input.trim().to_string();
+            app.remember(&line);
             if line.starts_with('/') {
                 app.input.clear();
                 app.chat_command(&line);
