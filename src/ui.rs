@@ -38,6 +38,9 @@ pub fn draw(f: &mut Frame, app: &App) {
         if app.help_open {
             draw_keys_modal(f, area, app);
         }
+        if app.update_popup {
+            draw_update_modal(f, area, app);
+        }
         return;
     }
     let chunks = Layout::default()
@@ -51,7 +54,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         .split(area);
 
     draw_logo(f, chunks[0]);
-    draw_subtitle(f, chunks[1]);
+    draw_subtitle(f, chunks[1], app);
     match app.screen {
         Screen::Menu => draw_menu(f, chunks[2], app),
         Screen::Settings => draw_settings(f, chunks[2], app),
@@ -61,6 +64,9 @@ pub fn draw(f: &mut Frame, app: &App) {
     draw_help(f, chunks[3], app);
     if app.help_open {
         draw_keys_modal(f, area, app);
+    }
+    if app.update_popup {
+        draw_update_modal(f, area, app);
     }
 }
 
@@ -85,8 +91,8 @@ fn draw_logo(f: &mut Frame, area: Rect) {
     f.render_widget(Paragraph::new(lines), area);
 }
 
-fn draw_subtitle(f: &mut Frame, area: Rect) {
-    let line = Line::from(vec![
+fn draw_subtitle(f: &mut Frame, area: Rect, app: &App) {
+    let mut line = Line::from(vec![
         Span::styled("  Z0K0", Style::default().fg(RED).add_modifier(Modifier::BOLD)),
         Span::styled("57", Style::default().fg(WHITE).add_modifier(Modifier::BOLD)),
         Span::styled("  ·  local AI model manager  ·  ", Style::default().fg(DIM)),
@@ -95,6 +101,12 @@ fn draw_subtitle(f: &mut Frame, area: Rect) {
             Style::default().fg(RED_DIM),
         ),
     ]);
+    if let Some(v) = &app.update_avail {
+        line.push_span(Span::styled(
+            format!("   ↑ v{v} available (U)"),
+            Style::default().fg(Color::Green).add_modifier(Modifier::BOLD),
+        ));
+    }
     f.render_widget(Paragraph::new(line), area);
 }
 
@@ -172,6 +184,7 @@ fn setting_rows(c: &crate::config::Config) -> Vec<(&'static str, String, &'stati
         ("reasoning", c.reasoning.clone(), "on · off · auto"),
         ("color", c.color.clone(), "on · off · auto"),
         ("wheel scroll", c.scroll_lines.to_string(), "lines per tick"),
+        ("update check", c.update_check.clone(), "on · off (at start)"),
     ]
 }
 
@@ -318,6 +331,43 @@ fn draw_settings_modal(f: &mut Frame, area: Rect, app: &App) {
 
     let block = Block::default()
         .title(Span::styled(" SETTINGS ", Style::default().fg(RED).add_modifier(Modifier::BOLD)))
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(RED_DIM))
+        .style(Style::default().bg(Color::Rgb(18, 10, 10)));
+    f.render_widget(Paragraph::new(lines).block(block), rect);
+}
+
+/// "Update available" popup, shown once at start when origin is newer.
+fn draw_update_modal(f: &mut Frame, area: Rect, app: &App) {
+    f.render_widget(
+        Block::default().style(Style::default().bg(Color::Rgb(10, 7, 7))),
+        area,
+    );
+    let new = app.update_avail.clone().unwrap_or_default();
+    let key = |k: &str, what: &str| {
+        Line::from(vec![
+            Span::styled(format!("   {:<6}", k), Style::default().fg(WHITE).add_modifier(Modifier::BOLD)),
+            Span::styled(what.to_string(), Style::default().fg(FG)),
+        ])
+    };
+    let lines = vec![
+        Line::from(""),
+        Line::from(vec![
+            Span::styled("   v", Style::default().fg(DIM)),
+            Span::styled(crate::version().to_string(), Style::default().fg(DIM)),
+            Span::styled("  →  ", Style::default().fg(RED_DIM)),
+            Span::styled(format!("v{new}"), Style::default().fg(Color::Green).add_modifier(Modifier::BOLD)),
+        ]),
+        Line::from(""),
+        key("u ⏎", "update now (pull, build, restart)"),
+        key("n", "skip this version"),
+        key("esc", "later  (U in the menu)"),
+        Line::from(""),
+    ];
+    let rect = centered_rect(48, lines.len() as u16 + 2, area);
+    f.render_widget(Clear, rect);
+    let block = Block::default()
+        .title(Span::styled(" UPDATE AVAILABLE ", Style::default().fg(RED).add_modifier(Modifier::BOLD)))
         .borders(Borders::ALL)
         .border_style(Style::default().fg(RED_DIM))
         .style(Style::default().bg(Color::Rgb(18, 10, 10)));
