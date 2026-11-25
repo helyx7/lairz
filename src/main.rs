@@ -509,6 +509,11 @@ fn handle_chat_key(app: &mut App, k: KeyEvent) {
     match code {
         // Shift+Tab cycles plan / build
         KeyCode::BackTab => app.cycle_mode(),
+        // Ctrl-O shows / hides the full thinking of every answer
+        KeyCode::Char('o') if ctrl => {
+            app.show_thinking = !app.show_thinking;
+            app.toast(if app.show_thinking { "✓ thinking expanded" } else { "✓ thinking collapsed" });
+        }
         // --- transcript scrolling (works while streaming too) ---
         KeyCode::PageUp => app.scroll_up(app.page()),
         KeyCode::PageDown => app.scroll_down(app.page()),

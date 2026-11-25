@@ -6,8 +6,10 @@ use std::time::Duration;
 
 pub enum Ev {
     Token(String),
-    /// a reasoning token arrived (content not forwarded, just "thinking")
-    Thinking,
+    /// reasoning text (llama-server `reasoning_content`)
+    Thinking(String),
+    /// token counts from the final chunk (prompt, completion)
+    Usage(u64, u64),
     Done,
     Err(String),
 }
@@ -31,15 +33,20 @@ pub fn spawn(url: String, body: String) -> Receiver<Ev> {
                             break;
                         }
                         if let Ok(v) = serde_json::from_str::<serde_json::Value>(d) {
+                            if let Some(u) = v.get("usage").filter(|u| u.is_object()) {
+                                let n = |k: &str| u[k].as_u64().unwrap_or(0);
+                                let _ = tx.send(Ev::Usage(n("prompt_tokens"), n("completion_tokens")));
+                            }
                             let delta = &v["choices"][0]["delta"];
-                            if let Some(t) = delta["content"].as_str() {
-                                if !t.is_empty() && tx.send(Ev::Token(t.to_string())).is_err() {
-                                    return;
-                                }
-                            } else if delta["reasoning_content"].as_str().is_some_and(|t| !t.is_empty())
-                                && tx.send(Ev::Thinking).is_err()
-                            {
-                                return; // receiver dropped (esc): stop reading
+                            let sent = if let Some(t) = delta["content"].as_str().filter(|t| !t.is_empty()) {
+                                tx.send(Ev::Token(t.to_string()))
+                            } else if let Some(t) = delta["reasoning_content"].as_str().filter(|t| !t.is_empty()) {
+                                tx.send(Ev::Thinking(t.to_string()))
+                            } else {
+                                Ok(())
+                            };
+                            if sent.is_err() {
+                                return; // receiver dropped (esc esc): stop reading
                             }
                         }
                     }
