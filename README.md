@@ -10,7 +10,7 @@
 </pre>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-0.7.0.0-ee2c2c">
+  <img alt="version" src="https://img.shields.io/badge/version-0.8.0.0-ee2c2c">
   <img alt="rust" src="https://img.shields.io/badge/rust-%E2%89%A51.88-ee2c2c?logo=rust&logoColor=white">
   <img alt="tui" src="https://img.shields.io/badge/TUI-ratatui-8c1818">
   <img alt="platform" src="https://img.shields.io/badge/linux-CachyOS%20%C2%B7%20Arch%20%C2%B7%20Fedora%20%C2%B7%20Debian%20%C2%B7%20NixOS-111111?logo=linux&logoColor=white">
@@ -53,7 +53,7 @@ Fast Rust TUI · red 3D logo · no backgrounds · chat, server control and live 
 ## Features
 
 - **Menu** — live `●`/`○` per model (server up/down), port, real on-disk size. `⏎` or `1`–`9` to chat.
-- **Full-screen chat** — streams from the model's llama.cpp server (OpenAI API). Scrollable transcript with auto-follow, input history, safe multi-line paste, slash commands.
+- **Full-screen chat** — streams from the model's llama.cpp server (OpenAI API). Scrollable transcript with auto-follow, input history, safe multi-line paste, slash commands with a popup (`/copy`, `/retry`, `/undo`, `/export`, `/status`, `/menu`…).
 - **Server control** — `x` start/stop, `R` restart (systemd `--user` units).
 - **Settings** — effort, context, threads, temperature, reasoning, color, wheel scroll speed, update check. Screen + in-chat popup.
 - **Stats** — GPU VRAM/util/temp (nvidia-smi), running servers, model presence + size.
@@ -123,16 +123,24 @@ On this machine `z0k0` (zsh function in `~/.config/zsh/aliases.zsh`) starts the 
 
 Selecting a llama.cpp model opens a **full-screen in-TUI chat**. It streams from the model's running server over the OpenAI API. The welcome screen shows the logo (`src/logo.txt`) with the model name under it.
 
+Type `/` and a **command popup** opens above the input (like opencode / Claude Code): it filters as you type, `↑↓` picks, `Tab` completes, `⏎` runs, `esc` clears.
+
 | command | action |
 |---------|--------|
-| `/help`, `/command` | list commands |
-| `/keys` | keys popup |
-| `/clear` | clear the conversation |
-| `/settings`, `/set` | settings popup |
-| `/effort <low\|medium\|high>` | set reasoning effort (no arg: popup) |
-| `/model <n\|name>` | switch model |
+| `/help` (`/command`) | list commands |
+| `/clear` (`/new`) | clear the conversation (logo comes back) |
+| `/menu` (`/home`, `/back`) | back to the main menu |
+| `/model [n\|name]` | switch model (no arg: list) |
+| `/copy` | copy the last answer |
+| `/retry` | ask the last question again |
+| `/undo` | remove the last exchange |
+| `/export [file]` (`/save`) | save the chat as Markdown (default `~/.local/share/zoko57/exports/chat-<UTC time>.md`) |
+| `/status` | model, port, server up/down, settings, version |
+| `/settings` (`/set`, `/config`) | settings popup |
+| `/effort [low\|medium\|high]` | reasoning effort (no arg: popup) |
+| `/keys` (`/shortcuts`) | keys popup |
 | `/skills` | (stub) |
-| `/exit`, `esc` | back to menu |
+| `/exit` (`/quit`), `esc` | leave chat (back to menu) |
 
 **Scrolling** works like opencode / Claude Code: the transcript follows new tokens; scroll up and it stays put while the model keeps writing. A `↓ N more lines · End to jump` hint sits on the input box and a thin scrollbar on the right.
 
@@ -152,6 +160,7 @@ The logo and model name always open the transcript: scroll up (or `Home`) to see
 | | `U` | update popup (when an update exists) |
 | | `q` | quit |
 | chat | `⏎` | send |
+| | `/` | command popup (`↑↓` `Tab` `⏎`) |
 | | `↑` / `↓` | previous / next sent message |
 | | `Ctrl-U` | clear input |
 | | mouse drag | select + copy |

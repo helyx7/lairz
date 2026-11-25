@@ -705,6 +705,41 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
         );
     }
     f.render_widget(Paragraph::new(input_line).block(input_block), chunks[2]);
+    draw_palette(f, chunks[2], app);
+}
+
+/// Command popup just above the input box while typing "/…".
+fn draw_palette(f: &mut Frame, input: Rect, app: &App) {
+    let pal = app.palette();
+    if pal.is_empty() {
+        return;
+    }
+    const MAX_ROWS: usize = 8;
+    let sel = app.cmd_idx.min(pal.len() - 1);
+    let first = sel.saturating_sub(MAX_ROWS - 1); // keep the selection in view
+    let rows = pal.len().min(MAX_ROWS);
+    let h = rows as u16 + 2;
+    let w = input.width.min(66);
+    let rect = Rect { x: input.x, y: input.y.saturating_sub(h), width: w, height: h };
+    let mut lines: Vec<Line> = Vec::new();
+    for (i, c) in pal.iter().enumerate().skip(first).take(rows) {
+        let on = i == sel;
+        lines.push(Line::from(vec![
+            Span::styled(if on { " ▌ " } else { "   " }, Style::default().fg(RED).add_modifier(Modifier::BOLD)),
+            Span::styled(format!("{:<10}", c.name), if on { Style::default().fg(WHITE).add_modifier(Modifier::BOLD) } else { Style::default().fg(RED) }),
+            Span::styled(format!("{:<19}", c.args), Style::default().fg(RED_DIM)),
+            Span::styled(c.desc.to_string(), Style::default().fg(if on { FG } else { DIM })),
+        ]));
+    }
+    f.render_widget(Clear, rect);
+    let more = if pal.len() > MAX_ROWS { format!(" {}/{} ", sel + 1, pal.len()) } else { String::new() };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(RED_DIM))
+        .title(Span::styled(" commands ", Style::default().fg(RED).add_modifier(Modifier::BOLD)))
+        .title_bottom(Line::from(Span::styled(format!("{more} ↑↓ pick · tab complete · ⏎ run "), Style::default().fg(DIM))).right_aligned())
+        .style(Style::default().bg(Color::Rgb(18, 10, 10)));
+    f.render_widget(Paragraph::new(lines).block(block), rect);
 }
 
 /// Restyle display columns [from, to) of a line as selected, keeping the
