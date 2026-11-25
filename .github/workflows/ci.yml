@@ -1,0 +1,58 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  # Run the real installer on each distro family it supports.
+  install:
+    name: install · ${{ matrix.image }}
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - archlinux:latest        # also covers CachyOS / Manjaro / EndeavourOS
+          - fedora:latest
+          - debian:stable           # distro rust too old → rustup fallback
+          - ubuntu:24.04
+          - opensuse/tumbleweed
+    env:
+      ZOKO_ALLOW_ROOT: "1"
+    steps:
+      - name: base tools
+        run: |
+          if command -v pacman >/dev/null; then pacman -Sy --noconfirm --needed tar gzip
+          elif command -v dnf >/dev/null; then dnf install -y tar gzip
+          elif command -v apt-get >/dev/null; then apt-get update && apt-get install -y tar gzip
+          elif command -v zypper >/dev/null; then zypper --non-interactive install tar gzip
+          fi
+      - uses: actions/checkout@v4
+      - name: install.sh
+        run: ./install.sh --prefix /usr/local/bin
+      - name: smoke test
+        run: |
+          zoko --version
+          test "$(zoko --version)" = "zoko $(cat VERSION)"
+
+  nix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - name: nix build
+        run: |
+          nix build -L
+          ./result/bin/zoko --version
+          test "$(./result/bin/zoko --version)" = "zoko $(cat VERSION)"
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: cargo test
+        run: cargo test --locked
