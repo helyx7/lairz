@@ -3,3 +3,5 @@
 *.safetensors
 *.log
 models/
+result
+result-*
