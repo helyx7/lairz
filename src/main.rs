@@ -7,6 +7,7 @@ mod config;
 mod model;
 mod stats;
 mod ui;
+mod update;
 
 /// Four-level version (MAJOR.FEATURE.CHANGE.FIX) from the VERSION file.
 /// Cargo.toml only holds the first three levels (semver).
@@ -82,15 +83,38 @@ fn main() -> io::Result<()> {
     let mut app = App::new();
     let res = run(&mut term, &mut app);
     teardown(&mut term)?;
-    res
+    res?;
+    if app.do_update {
+        // accepted in the update popup: rebuild, then restart into the new binary
+        cmd_update()?;
+        let bin = install_dest();
+        use std::os::unix::process::CommandExt;
+        let err = std::process::Command::new(&bin).exec();
+        eprintln!("could not restart {}: {err}", bin.display());
+    }
+    Ok(())
+}
+
+/// Where `zoko update` installs the binary: `$ZOKO_BIN` or `~/.local/bin/zoko`.
+fn install_dest() -> std::path::PathBuf {
+    if let Ok(p) = std::env::var("ZOKO_BIN") {
+        return p.into();
+    }
+    dirs::home_dir()
+        .unwrap_or_else(|| ".".into())
+        .join(".local/bin/zoko")
 }
 
 /// `zoko update`: pull latest source, rebuild release, reinstall the binary.
 fn cmd_update() -> io::Result<()> {
     use std::process::Command;
-    let home = dirs::home_dir().ok_or_else(|| io::Error::other("no home dir"))?;
-    let repo = home.join("tools/zoko57");
-    let dest = home.join(".local/bin/zoko");
+    let repo = update::src_dir().ok_or_else(|| {
+        io::Error::other("zoko source checkout not found (set ZOKO_SRC=/path/to/zoko57)")
+    })?;
+    let dest = install_dest();
+    if let Some(dir) = dest.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
 
     let old = version();
     println!("\x1b[1;31mzoko update\x1b[0m  (current v{old})");
@@ -147,6 +171,8 @@ fn run(term: &mut Term, app: &mut App) -> io::Result<()> {
             return Ok(());
         }
 
+        app.poll_update();
+
         // drain streaming tokens into the transcript
         if app.streaming {
             app.drain_stream();
@@ -201,6 +227,24 @@ fn run(term: &mut Term, app: &mut App) -> io::Result<()> {
 
 fn handle_key(app: &mut App, k: KeyEvent) {
     let code = k.code;
+    // update popup: u = update now, n = skip this version, esc = later
+    if app.update_popup {
+        match code {
+            KeyCode::Char('u') | KeyCode::Enter => {
+                app.update_popup = false;
+                app.do_update = true;
+                app.quit = true;
+            }
+            KeyCode::Char('n') => {
+                app.update_popup = false;
+                app.cfg.skip_version = app.update_avail.clone().unwrap_or_default();
+                app.cfg.save();
+            }
+            KeyCode::Esc | KeyCode::Char('q') => app.update_popup = false,
+            _ => {}
+        }
+        return;
+    }
     // keys popup captures everything until closed
     if app.help_open {
         if matches!(code, KeyCode::Esc | KeyCode::F(1) | KeyCode::Char('?') | KeyCode::Char('q') | KeyCode::Enter) {
@@ -241,6 +285,7 @@ fn handle_key(app: &mut App, k: KeyEvent) {
             }
             KeyCode::Char('R') => app.server_action("restart"),
             KeyCode::Char('?') => app.help_open = true,
+            KeyCode::Char('U') if app.update_avail.is_some() => app.update_popup = true,
             KeyCode::Char(c @ '1'..='9') => {
                 let idx = (c as u8 - b'1') as usize;
                 if idx < app.models.len() {
