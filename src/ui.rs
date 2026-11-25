@@ -85,7 +85,65 @@ pub fn draw(f: &mut Frame, app: &App) {
 
 /// Rows the menu logo block needs: logo + shadow, or the art if taller.
 fn menu_logo_height(app: &App) -> u16 {
-    (app.look.logo.len() + 1).max(app.look.art.len()) as u16
+    word_art_layout(app.look.logo.len(), app.look.art.len()).2 as u16
+}
+
+/// Where the block word goes next to the art so both share one horizontal
+/// center line, at half-row precision. Returns (word top in half rows,
+/// art top in rows, total rows).
+pub(crate) fn word_art_layout(word_rows: usize, art_rows: usize) -> (usize, usize, usize) {
+    let (wpx, apx) = (word_rows * 2, art_rows * 2);
+    if apx >= wpx {
+        let top = (apx - wpx) / 2;
+        // the 3D shadow takes one more half row under the word
+        let rows = art_rows.max((top + wpx + 1).div_ceil(2));
+        (top, 0, rows)
+    } else {
+        let rows = (wpx + 1).div_ceil(2);
+        (0, (rows - art_rows) / 2, rows)
+    }
+}
+
+/// The block word drawn from half-row "pixels" starting `top_px` half rows
+/// down: each glyph row is 2 pixels (█ both, ▀ top, ▄ bottom), row colors
+/// from `colors`, plus a one-pixel 3D shadow under the bottom row. Every
+/// returned row is `bw` cells wide.
+pub(crate) fn word_cells(logo: &[String], colors: &[Color], shadow: Color, top_px: usize, rows: usize) -> Vec<Vec<Span<'static>>> {
+    let bw = logo.iter().map(|r| r.chars().count()).max().unwrap_or(0);
+    let n = logo.len();
+    // pixel (x, y) relative to the word → color
+    let px = |x: usize, y: usize| -> Option<Color> {
+        if y < n * 2 {
+            let c = logo[y / 2].chars().nth(x).unwrap_or(' ');
+            let on = match c {
+                '█' => true,
+                '▀' => y % 2 == 0,
+                '▄' => y % 2 == 1,
+                _ => false,
+            };
+            on.then(|| colors[(y / 2).min(colors.len().saturating_sub(1))])
+        } else if y == n * 2 && n > 0 {
+            // shadow under every bottom-row cell whose lower half is filled
+            matches!(logo[n - 1].chars().nth(x), Some('█' | '▄')).then_some(shadow)
+        } else {
+            None
+        }
+    };
+    (0..rows)
+        .map(|r| {
+            let (yu, yd) = (2 * r, 2 * r + 1);
+            let get = |y: usize, x: usize| y.checked_sub(top_px).and_then(|y| px(x, y));
+            (0..bw)
+                .map(|x| match (get(yu, x), get(yd, x)) {
+                    (Some(a), Some(b)) if a == b => Span::styled("█", Style::default().fg(a).add_modifier(Modifier::BOLD)),
+                    (Some(a), Some(b)) => Span::styled("▀", Style::default().fg(a).bg(b).add_modifier(Modifier::BOLD)),
+                    (Some(a), None) => Span::styled("▀", Style::default().fg(a).add_modifier(Modifier::BOLD)),
+                    (None, Some(b)) => Span::styled("▄", Style::default().fg(b).add_modifier(Modifier::BOLD)),
+                    (None, None) => Span::raw(" "),
+                })
+                .collect()
+        })
+        .collect()
 }
 
 /// Menu header: block logo (menu ramp colors + 3D shadow) with the
@@ -93,31 +151,13 @@ fn menu_logo_height(app: &App) -> u16 {
 fn draw_logo(f: &mut Frame, area: Rect, app: &App) {
     let logo = &app.look.logo;
     let art = &app.look.art;
-    let mut block: Vec<(String, Color)> = logo
-        .iter()
-        .enumerate()
-        .map(|(i, row)| (row.clone(), th().ramp[i.min(4)]))
-        .collect();
-    // 3D base: a thin reflected shadow of the bottom row
-    let shadow: String = logo
-        .last()
-        .map(|r| r.chars().map(|ch| if ch == '█' { '▀' } else { ' ' }).collect())
-        .unwrap_or_default();
-    block.push((shadow, th().shadow));
-    let total = block.len().max(art.len());
-    let (b_off, a_off) = ((total - block.len()) / 2, (total - art.len()) / 2);
-    let bw = logo.iter().map(|r| r.chars().count()).max().unwrap_or(0);
+    let colors: Vec<Color> = (0..logo.len()).map(|i| th().ramp[i.min(4)]).collect();
+    let (top_px, a_off, total) = word_art_layout(logo.len(), art.len());
+    let word = word_cells(logo, &colors, th().shadow, top_px, total);
     let mut lines: Vec<Line> = Vec::new();
-    for r in 0..total {
-        let (txt, col) = if r >= b_off && r < b_off + block.len() {
-            block[r - b_off].clone()
-        } else {
-            (String::new(), FG)
-        };
-        let mut spans = vec![Span::styled(
-            format!("  {txt:<bw$}"),
-            Style::default().fg(col).add_modifier(if col == th().shadow { Modifier::empty() } else { Modifier::BOLD }),
-        )];
+    for (r, cells) in word.into_iter().enumerate() {
+        let mut spans = vec![Span::raw("  ")];
+        spans.extend(cells);
         if r >= a_off && r < a_off + art.len() {
             spans.push(Span::raw("   "));
             spans.push(Span::styled(
@@ -1054,50 +1094,33 @@ pub(crate) fn title_spans(look: &crate::app::Look, lead: &str) -> Vec<Span<'stat
 /// vertically centered on the word, model name tucked under the word.
 pub(crate) fn welcome_lines(look: &crate::app::Look, label: &str) -> Vec<Line<'static>> {
     let logo = &look.logo;
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    // logo (left) + art (right) from the very top row, art centered on the word
     let skull: Vec<&str> = look.art.iter().map(|s| s.as_str()).collect();
     let st = skull.len();
-
-    let mut block: Vec<(String, Color)> = Vec::new();
     let bt = logo.len();
-    for (i, row) in logo.iter().enumerate() {
-        block.push((row.to_string(), logo_color(i, bt + 1)));
-    }
-    let shadow: String = logo
-        .last()
-        .map(|r| r.chars().map(|c| if c == '█' { '▀' } else { ' ' }).collect())
-        .unwrap_or_default();
-    block.push((shadow, th().shadow));
-
+    let colors: Vec<Color> = (0..bt).map(|i| logo_color(i, bt + 1)).collect();
+    // word and art share one horizontal center line (half-row precision)
+    let (top_px, skull_off, total) = word_art_layout(bt, st);
     let bw = logo.iter().map(|s| s.chars().count()).max().unwrap_or(0);
-    let gap = "   ";
-    let total = block.len().max(st);
-    let block_off = (total - block.len()) / 2; // center the word against the skull
-    let skull_off = total.saturating_sub(st) / 2;
-    let name_row = block_off + block.len(); // name just under the word
+    let name_row = (top_px + bt * 2) / 2 + 1; // just under the word's shadow
     let center = bw.saturating_sub(label.chars().count()) / 2;
     let name_indent = center + center / 2; // center-right
     let n = total.max(name_row + 1);
-    for r in 0..n {
-        let (lraw, lcol) = if r >= block_off && r < block_off + block.len() {
-            (block[r - block_off].0.clone(), block[r - block_off].1)
-        } else if r == name_row {
-            (format!("{}{}", " ".repeat(name_indent), label), th().dim)
+    let word = word_cells(logo, &colors, th().shadow, top_px, n);
+    let gap = "   ";
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    for (r, cells) in word.into_iter().enumerate() {
+        let mut spans = vec![Span::raw("  ")];
+        if r == name_row {
+            let t: String = format!("{}{}", " ".repeat(name_indent), label);
+            spans.push(Span::styled(format!("{t:<bw$}"), Style::default().fg(th().dim).add_modifier(Modifier::BOLD)));
         } else {
-            (String::new(), FG)
-        };
-        let ltxt = format!("{:<w$}", lraw, w = bw);
-        let (rtxt, rcol) = if r >= skull_off && r < skull_off + st {
-            (skull[r - skull_off].to_string(), logo_color(r - skull_off, st))
-        } else {
-            (String::new(), FG)
-        };
-        lines.push(Line::from(vec![
-            Span::styled(format!("  {ltxt}"), Style::default().fg(lcol).add_modifier(Modifier::BOLD)),
-            Span::styled(gap.to_string(), Style::default()),
-            Span::styled(rtxt, Style::default().fg(rcol).add_modifier(Modifier::BOLD)),
-        ]));
+            spans.extend(cells);
+        }
+        spans.push(Span::raw(gap));
+        if r >= skull_off && r < skull_off + st {
+            spans.push(Span::styled(skull[r - skull_off].to_string(), Style::default().fg(logo_color(r - skull_off, st)).add_modifier(Modifier::BOLD)));
+        }
+        lines.push(Line::from(spans));
     }
     lines
 }
@@ -1693,6 +1716,21 @@ pub(crate) fn pad(area: Rect) -> Rect {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn word_and_art_share_the_center_line() {
+        // in half rows: word 4 rows = 8, art 7 rows = 14 → word 3..11, centers both 7
+        for (w, a) in [(4usize, 7usize), (4, 15), (4, 8), (4, 3), (4, 0)] {
+            let (top, a_off, rows) = super::word_art_layout(w, a);
+            let wc = top as f64 + w as f64; // word center in half rows
+            let ac = (a_off * 2) as f64 + a as f64;
+            if a > 0 {
+                assert!((wc - ac).abs() <= 1.0, "word {w} art {a}: {wc} vs {ac}");
+            }
+            assert!(rows >= a && rows * 2 > top + w * 2, "fits");
+        }
+        assert_eq!(super::word_art_layout(4, 7), (3, 0, 7));
+    }
+
     #[test]
     fn info_line_fits_small_screens() {
         use ratatui::text::Span;
