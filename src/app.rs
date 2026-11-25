@@ -78,6 +78,21 @@ pub fn plan_stops(need: u64, free: u64, running: &[(usize, u64)]) -> Vec<usize> 
     out
 }
 
+/// The server's context window from llama-server `GET /props` (quick, local).
+pub fn server_ctx(port: u16) -> Option<u64> {
+    if port == 0 || cfg!(test) {
+        return None;
+    }
+    let v: serde_json::Value = ureq::get(&format!("http://127.0.0.1:{port}/props"))
+        .timeout(std::time::Duration::from_millis(300))
+        .call()
+        .ok()?
+        .into_string()
+        .ok()
+        .and_then(|b| serde_json::from_str(&b).ok())?;
+    v["default_generation_settings"]["n_ctx"].as_u64().or_else(|| v["n_ctx"].as_u64()).filter(|n| *n > 0)
+}
+
 /// Bytes as "16.6 GB".
 pub fn gb(b: u64) -> String {
     format!("{:.1} GB", b as f64 / 1e9)
@@ -205,10 +220,20 @@ pub struct App {
     pub usage_now: Option<(u64, u64)>,
     /// speed of the last answer (tokens per second)
     pub last_tps: Option<f64>,
+    /// context used by the last turn (prompt + answer tokens)
+    pub last_ctx: Option<u64>,
+    /// the chat model's context window (from llama-server /props)
+    pub ctx_size: Option<u64>,
     /// picture waiting to go with the next message: (file name, data URL)
     pub pending_image: Option<(String, String)>,
     /// "not enough memory" popup before starting a server
     pub mem_ask: Option<MemAsk>,
+    /// skill switched on for this chat (its instructions go to the model)
+    pub active_skill: Option<crate::skills::Skill>,
+    /// skills listed in the /skills picker (read when it opens)
+    pub skill_list: Vec<crate::skills::Skill>,
+    /// memory facts waiting for "forget?" confirmation: (file, fact)
+    pub forget_ask: Option<Vec<(std::path::PathBuf, String)>>,
     /// characters sent in the current request (for estimates)
     pub req_chars: usize,
     // --- stats: usage tab ---
@@ -292,6 +317,7 @@ pub enum PickKind {
     Effort,
     Profile,
     Export,
+    Skill,
 }
 
 #[derive(Clone, Debug)]
@@ -417,13 +443,16 @@ pub const COMMANDS: &[Command] = &[
     Command { name: "/retry", aliases: &[], args: "", desc: "ask the last question again" },
     Command { name: "/undo", aliases: &[], args: "", desc: "remove the last exchange" },
     Command { name: "/export", aliases: &["/save"], args: "[file]", desc: "save chat as Markdown" },
+    Command { name: "/remember", aliases: &[], args: "[global] <fact>", desc: "save a fact to memory (profile, or global)" },
+    Command { name: "/memory", aliases: &["/mem"], args: "", desc: "show what is remembered" },
+    Command { name: "/forget", aliases: &[], args: "<words>", desc: "forget memories with these words (asks first)" },
     Command { name: "/image", aliases: &["/img"], args: "<file>", desc: "attach a picture to the next message" },
     Command { name: "/status", aliases: &[], args: "", desc: "model, server and settings" },
     Command { name: "/settings", aliases: &["/set", "/config"], args: "", desc: "settings popup" },
     Command { name: "/effort", aliases: &[], args: "[low|medium|high]", desc: "reasoning effort" },
     Command { name: "/profile", aliases: &["/profiles"], args: "[n|name]", desc: "profiles (no arg: manager)" },
     Command { name: "/keys", aliases: &["/shortcuts"], args: "", desc: "keyboard shortcuts" },
-    Command { name: "/skills", aliases: &[], args: "", desc: "skills (stub)" },
+    Command { name: "/skills", aliases: &["/skill"], args: "[name|off|import]", desc: "use a skill in this chat (no arg: picker)" },
     Command { name: "/exit", aliases: &["/quit"], args: "", desc: "leave chat (back to menu)" },
 ];
 
@@ -596,8 +625,13 @@ impl App {
             anim_epoch: std::time::Instant::now(),
             usage_now: None,
             last_tps: None,
+            last_ctx: None,
+            ctx_size: None,
             pending_image: None,
             mem_ask: None,
+            forget_ask: None,
+            active_skill: None,
+            skill_list: Vec::new(),
             req_chars: 0,
             stats_tab: 0,
             usage_month: String::new(),
@@ -641,7 +675,10 @@ impl App {
         self.chat_modal = false;
         self.scroll_top = None;
         self.last_tps = None;
+        self.last_ctx = None;
+        self.ctx_size = None;
         self.pending_image = None;
+        self.active_skill = None;
         // start the server if it is down (loads while the user reads the logo)
         let m = &self.models[idx];
         if let Some(u) = &m.unit {
@@ -673,9 +710,19 @@ impl App {
 
         // build OpenAI messages from history (skip system markers)
         let mut arr: Vec<serde_json::Value> = Vec::new();
-        if self.mode == ChatMode::Plan {
-            arr.push(serde_json::json!({"role": "system", "content": PLAN_NOTE}));
+        // one system message only: some chat templates (Qwen) reject a
+        // second one, so memory, skill and plan note are joined
+        let mut sys = vec![crate::memory::system_note(
+            &crate::memory::load(&crate::memory::global_path()),
+            &crate::memory::load(&crate::memory::profile_path(&self.cfg.profile)),
+        )];
+        if let Some(n) = self.active_skill.as_ref().and_then(crate::skills::note) {
+            sys.push(n);
         }
+        if self.mode == ChatMode::Plan {
+            sys.push(PLAN_NOTE.to_string());
+        }
+        arr.push(serde_json::json!({"role": "system", "content": sys.join("\n\n---\n\n")}));
         for m in &self.msgs {
             let role = match m.role {
                 Role::User => "user",
@@ -883,6 +930,45 @@ impl App {
                 }
             }
             "/image" => self.attach_image(arg),
+            "/remember" => {
+                use crate::memory::{self, Added};
+                let (global, fact) = match arg.split_once(char::is_whitespace) {
+                    Some((g, rest)) if g.eq_ignore_ascii_case("global") => (true, rest.trim()),
+                    _ => (false, arg),
+                };
+                let p = if global { memory::global_path() } else { memory::profile_path(&self.cfg.profile) };
+                let place = if global { "global memory".to_string() } else { format!("profile {}", self.cfg.profile) };
+                match memory::add(&p, fact) {
+                    Added::Yes(f) => self.sys(format!("✓ remembered in {place}: {f}")),
+                    Added::Duplicate => self.sys(format!("already remembered in {place}")),
+                    Added::Secret => self.sys("not saved: that looks like a password or key".into()),
+                    Added::Empty => self.sys("usage: /remember [global] <fact>".into()),
+                }
+            }
+            "/memory" => {
+                use crate::memory;
+                let g = memory::load(&memory::global_path());
+                let pr = memory::load(&memory::profile_path(&self.cfg.profile));
+                let mut t = format!("memory · global {} · profile {} {}", g.len(), self.cfg.profile, pr.len());
+                for (name, list) in [("global", &g), ("profile", &pr)] {
+                    t.push_str(&format!("\n  {name}:"));
+                    if list.is_empty() {
+                        t.push_str(" (empty)");
+                    }
+                    for f in list.iter() {
+                        t.push_str(&format!("\n   - {f}"));
+                    }
+                }
+                t.push_str("\n  /remember to add · /forget to remove · profiles → r / g to edit");
+                self.sys(t);
+            }
+            "/forget" => {
+                if arg.is_empty() {
+                    self.sys("usage: /forget <words>".into());
+                } else if !self.ask_forget(arg) {
+                    self.sys(format!("no memory contains \"{arg}\""));
+                }
+            }
             "/status" => {
                 self.refresh_running(); // live probe, not the menu's last tick
                 let m = &self.models[self.chat_model];
@@ -904,7 +990,37 @@ impl App {
                 self.sys(t);
             }
             "/skills" => {
-                self.sys("skills: none configured (stub)".into());
+                use crate::skills;
+                match arg {
+                    "" => {
+                        self.skill_list = skills::list();
+                        if self.skill_list.is_empty() {
+                            self.sys(format!(
+                                "no skills yet · /skills import copies them from ~/.claude/skills and ~/.config/opencode/skills · or put <name>/SKILL.md in {}",
+                                tilde(&skills::dir())
+                            ));
+                        } else {
+                            let cur = self.active_skill.as_ref().and_then(|a| self.skill_list.iter().position(|s| s.name == a.name)).map_or(0, |i| i + 1);
+                            self.open_picker(PickKind::Skill, cur);
+                        }
+                    }
+                    "off" | "none" => self.set_skill(None),
+                    "import" => {
+                        let added = skills::import(&skills::import_sources(), &skills::dir());
+                        self.sys(if added.is_empty() {
+                            "import: nothing new (all skills already here)".to_string()
+                        } else {
+                            format!("imported {} skill{}: {}", added.len(), if added.len() == 1 { "" } else { "s" }, added.join(", "))
+                        });
+                    }
+                    name => {
+                        let l = skills::list();
+                        match l.iter().find(|s| s.name.eq_ignore_ascii_case(name)).or_else(|| l.iter().find(|s| s.name.to_lowercase().starts_with(&name.to_lowercase()))) {
+                            Some(s) => self.set_skill(Some(s.clone())),
+                            None => self.sys(format!("no skill \"{name}\" (/skills to list)")),
+                        }
+                    }
+                }
             }
             other => {
                 self.sys(format!("unknown command: {other}  (/help)"));
@@ -922,6 +1038,7 @@ impl App {
             Some(PickKind::Model) => self.models.len(),
             Some(PickKind::Effort) => EFFORTS.len(),
             Some(PickKind::Profile) => self.prof_list.len() + 1, // + "manage profiles…"
+            Some(PickKind::Skill) => self.skill_list.len() + 1, // "none" first
             _ => 0,
         }
     }
@@ -954,6 +1071,10 @@ impl App {
                         self.switch_profile(&slug);
                     }
                 }
+            }
+            PickKind::Skill => {
+                let s = p.idx.checked_sub(1).and_then(|i| self.skill_list.get(i).cloned());
+                self.set_skill(s);
             }
             PickKind::Export => match self.export(p.input.trim()) {
                 Ok(path) => {
@@ -1261,13 +1382,25 @@ impl App {
     /// phase and reset the stream state.
     fn finish_answer(&mut self) {
         let mut out_chars = None;
+        let mut acts = Vec::new();
         if let Some(m) = self.msgs.iter_mut().rev().find(|m| m.role == Role::Assistant) {
+            let (clean, a) = crate::memory::take_tags(&m.text);
+            if !a.is_empty() {
+                m.text = clean;
+                acts = a;
+            }
             if !m.thinking.is_empty() && m.think_ms.is_none() {
                 m.think_ms = Some(m.started.elapsed().as_millis());
             }
             if !m.text.is_empty() || !m.thinking.is_empty() {
                 out_chars = Some(m.text.chars().count() + m.thinking.chars().count());
             }
+        }
+        if let Some((p, c)) = self.usage_now {
+            self.last_ctx = Some(p + c);
+        }
+        if self.ctx_size.is_none() {
+            self.ctx_size = self.models.get(self.chat_model).and_then(|m| server_ctx(m.port));
         }
         // usage history: exact counts from the server, else an estimate
         if self.usage_now.is_some() || out_chars.is_some() {
@@ -1283,12 +1416,65 @@ impl App {
                 prompt,
                 completion,
                 est,
+                tps: self.last_tps.unwrap_or(0.0),
+                ctx: self.ctx_size.unwrap_or(0),
             });
         }
         self.streaming = false;
         self.thinking = false;
         self.rx = None;
         self.usage_now = None;
+        self.apply_memory(acts);
+    }
+
+    /// Run what the model asked for: save facts now (toast), ask before forgetting.
+    fn apply_memory(&mut self, acts: Vec<crate::memory::Action>) {
+        use crate::memory::{self, Action, Added};
+        for a in acts {
+            match a {
+                Action::Remember { global, text } => {
+                    let p = if global { memory::global_path() } else { memory::profile_path(&self.cfg.profile) };
+                    if let Added::Yes(f) = memory::add(&p, &text) {
+                        let short: String = f.chars().take(40).collect();
+                        let dots = if f.chars().count() > 40 { "…" } else { "" };
+                        self.toast(format!("✓ remembered: {short}{dots}"));
+                    }
+                }
+                Action::Forget(words) => {
+                    self.ask_forget(&words);
+                }
+            }
+        }
+    }
+
+    /// Open the "forget?" popup for facts containing `words` (both files).
+    /// Returns false when nothing matches.
+    pub fn ask_forget(&mut self, words: &str) -> bool {
+        use crate::memory;
+        let mut hits = Vec::new();
+        for p in [memory::global_path(), memory::profile_path(&self.cfg.profile)] {
+            for f in memory::matching(&memory::load(&p), words) {
+                hits.push((p.clone(), f));
+            }
+        }
+        if hits.is_empty() {
+            return false;
+        }
+        self.forget_ask = Some(hits);
+        true
+    }
+
+    /// Forget popup answer.
+    pub fn answer_forget(&mut self, yes: bool) {
+        let Some(hits) = self.forget_ask.take() else { return };
+        if !yes {
+            return;
+        }
+        let mut n = 0;
+        for (p, f) in &hits {
+            n += crate::memory::remove(p, std::slice::from_ref(f));
+        }
+        self.toast(format!("✓ forgot {n} memor{}", if n == 1 { "y" } else { "ies" }));
     }
 
     /// Waiting for the second Esc (for what is happening now)?
@@ -1513,6 +1699,21 @@ impl App {
             self.status = if stats::unit_ctl("start", &u) { format!("start {label} ✓") } else { format!("start {label} failed") };
             self.refresh_running();
         }
+    }
+
+    /// Switch the chat's skill on (Some) or off (None).
+    pub fn set_skill(&mut self, s: Option<crate::skills::Skill>) {
+        match &s {
+            Some(k) => {
+                let big = crate::skills::note(k).map_or(0, |n| n.chars().count());
+                let warn = if big >= crate::skills::MAX_CHARS { " (long: cut to fit)" } else { "" };
+                self.sys(format!("✦ skill {} on for this chat{warn} · /skills off to stop", k.name));
+                self.toast(format!("✦ {}", k.name));
+            }
+            None if self.active_skill.is_some() => self.sys("skill off".into()),
+            None => {}
+        }
+        self.active_skill = s;
     }
 
     /// `/image <file>`: read a picture and keep it for the next message.
@@ -2131,5 +2332,60 @@ mod tests {
         tx.send(stream::Ev::Done).unwrap();
         a.drain_stream();
         assert_eq!(a.last_tps, Some(10.25));
+    }
+
+    #[test]
+    fn memory_from_user_and_model() {
+        use crate::memory;
+        let mut a = app();
+        let (g, pr) = (memory::global_path(), memory::profile_path(&a.cfg.profile));
+        let _ = std::fs::remove_file(&g);
+        let _ = std::fs::remove_file(&pr);
+        a.chat_command("/remember Prefers short answers");
+        a.chat_command("/remember global Runs CachyOS");
+        assert_eq!(memory::load(&pr), vec!["Prefers short answers"]);
+        assert_eq!(memory::load(&g), vec!["Runs CachyOS"]);
+        // the model saves a fact: tag removed from the answer, fact stored
+        a.input = "I'm Zoko".into();
+        a.send();
+        let (tx, rx) = std::sync::mpsc::channel();
+        a.rx = Some(rx);
+        tx.send(stream::Ev::Token("Hi Zoko!\n<remember>The user is called Zoko</remember>".into())).unwrap();
+        tx.send(stream::Ev::Done).unwrap();
+        a.drain_stream();
+        assert_eq!(a.last_answer().as_deref(), Some("Hi Zoko!"));
+        assert!(memory::load(&pr).contains(&"The user is called Zoko".to_string()));
+        // the model wants to forget: asks first
+        a.input = "I moved to Arch".into();
+        a.send();
+        let (tx, rx) = std::sync::mpsc::channel();
+        a.rx = Some(rx);
+        tx.send(stream::Ev::Token("Noted.<forget>CachyOS</forget>".into())).unwrap();
+        tx.send(stream::Ev::Done).unwrap();
+        a.drain_stream();
+        assert_eq!(a.forget_ask.as_ref().map(|h| h.len()), Some(1));
+        assert_eq!(memory::load(&g).len(), 1, "nothing removed before yes");
+        a.answer_forget(true);
+        assert!(memory::load(&g).is_empty());
+        // /forget with no match says so, no popup
+        a.chat_command("/forget nothing-like-this");
+        assert!(a.forget_ask.is_none());
+    }
+
+    #[test]
+    fn skill_note_goes_to_the_model() {
+        let mut a = app();
+        let d = crate::skills::dir().join("tiny");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("SKILL.md"), "---\nname: tiny\ndescription: be tiny\n---\nAnswer in 3 words.").unwrap();
+        a.chat_command("/skills tiny");
+        assert_eq!(a.active_skill.as_ref().map(|s| s.name.as_str()), Some("tiny"));
+        a.chat_command("/skills off");
+        assert!(a.active_skill.is_none());
+        a.chat_command("/skills");
+        assert_eq!(a.picker.as_ref().map(|p| p.kind), Some(PickKind::Skill));
+        a.picker.as_mut().unwrap().idx = 1 + a.skill_list.iter().position(|s| s.name == "tiny").unwrap();
+        a.picker_choose();
+        assert_eq!(a.active_skill.as_ref().map(|s| s.name.as_str()), Some("tiny"));
     }
 }

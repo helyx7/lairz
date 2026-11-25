@@ -792,6 +792,16 @@ pub fn handle_profiles_key(app: &mut App, k: KeyEvent) {
         KeyCode::Char('m') if !on_new => {
             app.edit_file = Some(profile::models_path(&app.prof_list[app.prof_idx].0));
         }
+        KeyCode::Char('r') if !on_new => {
+            let p = crate::memory::profile_path(&app.prof_list[app.prof_idx].0);
+            crate::memory::ensure(&p);
+            app.edit_file = Some(p);
+        }
+        KeyCode::Char('g') => {
+            let p = crate::memory::global_path();
+            crate::memory::ensure(&p);
+            app.edit_file = Some(p);
+        }
         KeyCode::Char('c') if !on_new => {
             if n < 2 {
                 app.toast("✗ need another profile to copy from");
@@ -860,7 +870,8 @@ pub fn draw_profiles(f: &mut Frame, app: &App) {
             Span::styled(format!("{:<12}", p.title), if on { Style::default().fg(WHITE).add_modifier(Modifier::BOLD) } else { Style::default().fg(FG) }),
         ];
         row.extend(sw);
-        row.push(Span::styled(format!("  {:<11} {:<10} {:<10} effort {}", p.theme_name(), p.art_name(), models, p.settings.effort), Style::default().fg(DIM)));
+        let mem = crate::memory::load(&crate::memory::profile_path(slug)).len();
+        row.push(Span::styled(format!("  {:<11} {:<10} {:<10} effort {:<7} {mem} memor{}", p.theme_name(), p.art_name(), models, p.settings.effort, if mem == 1 { "y" } else { "ies" }), Style::default().fg(DIM)));
         lines.push(Line::from(row));
     }
     if n < profile::MAX {
@@ -872,7 +883,7 @@ pub fn draw_profiles(f: &mut Frame, app: &App) {
     }
     f.render_widget(Paragraph::new(lines), chunks[2]);
     f.render_widget(
-        Paragraph::new(hint("⏎ switch   n new   e edit look   m edit models   c copy from…   d delete   esc back")),
+        Paragraph::new(hint("⏎ switch   n new   e look   m models   r memory   g global memory   c copy   d delete   esc back")),
         chunks[3],
     );
 
