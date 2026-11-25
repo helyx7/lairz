@@ -103,6 +103,59 @@ pub fn path_exists(path: &str) -> bool {
     Path::new(path).exists()
 }
 
+/// Bytes the kernel can still hand out (`MemAvailable` in /proc/meminfo).
+pub fn mem_available() -> u64 {
+    std::fs::read_to_string("/proc/meminfo").ok().and_then(|s| parse_meminfo_available(&s)).unwrap_or(0)
+}
+
+pub fn parse_meminfo_available(s: &str) -> Option<u64> {
+    let line = s.lines().find(|l| l.starts_with("MemAvailable:"))?;
+    let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+    Some(kb * 1024)
+}
+
+/// Free VRAM over all NVIDIA GPUs, in bytes (0 without nvidia-smi).
+pub fn vram_free() -> u64 {
+    let out = Command::new("nvidia-smi").args(["--query-gpu=memory.free", "--format=csv,noheader,nounits"]).output();
+    match out {
+        Ok(o) => String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| l.trim().parse::<u64>().ok()).sum::<u64>() * 1024 * 1024,
+        Err(_) => 0,
+    }
+}
+
+/// What a running server really holds: (file pages in RAM, all RAM, VRAM)
+/// in bytes, from /proc/<MainPID>/status and nvidia-smi. None if not running.
+pub fn unit_usage(unit: &str) -> Option<(u64, u64, u64)> {
+    let out = Command::new("systemctl").args(["--user", "show", "-p", "MainPID", "--value", unit]).output().ok()?;
+    let pid: u32 = String::from_utf8_lossy(&out.stdout).trim().parse().ok().filter(|p| *p > 0)?;
+    let st = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let kb = |k: &str| -> u64 {
+        st.lines().find(|l| l.starts_with(k)).and_then(|l| l.split_whitespace().nth(1)?.parse().ok()).unwrap_or(0) * 1024
+    };
+    let (file, anon, shmem) = (kb("RssFile:"), kb("RssAnon:"), kb("RssShmem:"));
+    let vram = Command::new("nvidia-smi")
+        .args(["--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"])
+        .output()
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .filter_map(|l| {
+                    let (a, b) = l.split_once(',')?;
+                    (a.trim().parse::<u32>().ok()? == pid).then(|| b.trim().parse::<u64>().ok()).flatten()
+                })
+                .sum::<u64>()
+                * 1024
+                * 1024
+        })
+        .unwrap_or(0);
+    Some((file, file + anon + shmem, vram))
+}
+
+/// File size in bytes (0 if missing).
+pub fn file_bytes(path: &str) -> u64 {
+    std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
+}
+
 /// systemd --user unit active?
 pub fn unit_active(unit: &str) -> bool {
     Command::new("systemctl")
@@ -146,6 +199,13 @@ pub fn cpu_percent(prev: (u64, u64), now: (u64, u64)) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn meminfo_available() {
+        let s = "MemTotal:       32000000 kB\nMemFree:  100 kB\nMemAvailable:   12500000 kB\n";
+        assert_eq!(super::parse_meminfo_available(s), Some(12_500_000 * 1024));
+        assert_eq!(super::parse_meminfo_available("MemTotal: 1 kB"), None);
+    }
+
     use super::*;
     #[test]
     fn cpu_math() {

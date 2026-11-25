@@ -34,12 +34,80 @@ pub struct Msg {
     pub think_ms: Option<u128>,
     /// when this message started (assistant: request time)
     pub started: std::time::Instant,
+    /// attached picture as a `data:` URL (user messages, /image)
+    pub image: Option<String>,
 }
 
 impl Msg {
     pub fn new(role: Role, text: impl Into<String>) -> Msg {
-        Msg { role, text: text.into(), plan: false, thinking: String::new(), think_ms: None, started: std::time::Instant::now() }
+        Msg { role, text: text.into(), plan: false, thinking: String::new(), think_ms: None, started: std::time::Instant::now(), image: None }
     }
+}
+
+/// A model whose server would not fit in free RAM + VRAM, and the running
+/// servers that could be stopped to make room.
+pub struct MemAsk {
+    pub idx: usize,
+    /// open the chat after starting (else only start the server)
+    pub chat: bool,
+    pub need: u64,
+    pub free: u64,
+    pub stop: Vec<usize>,
+}
+
+/// Head room kept free on top of the model files (KV cache, buffers).
+const MEM_MARGIN: u64 = 1 << 30;
+
+/// Which running servers to stop (largest first) so `need` fits in `free`.
+/// `running` is (model index, bytes it frees when stopped).
+/// Empty when it already fits or when nothing would help.
+pub fn plan_stops(need: u64, free: u64, running: &[(usize, u64)]) -> Vec<usize> {
+    if need + MEM_MARGIN <= free {
+        return Vec::new();
+    }
+    let mut r = running.to_vec();
+    r.sort_by(|a, b| b.1.cmp(&a.1));
+    let (mut have, mut out) = (free, Vec::new());
+    for (i, sz) in r {
+        if need + MEM_MARGIN <= have {
+            break;
+        }
+        have += sz;
+        out.push(i);
+    }
+    out
+}
+
+/// Bytes as "16.6 GB".
+pub fn gb(b: u64) -> String {
+    format!("{:.1} GB", b as f64 / 1e9)
+}
+
+/// Standard base64 (for image data URLs).
+pub fn base64(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut s = String::with_capacity(data.len().div_ceil(3) * 4);
+    for c in data.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        s.push(T[(n >> 18) as usize & 63] as char);
+        s.push(T[(n >> 12) as usize & 63] as char);
+        s.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        s.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    s
+}
+
+/// Image MIME type from the file extension (None = not a picture we send).
+pub fn image_mime(path: &str) -> Option<&'static str> {
+    let ext = std::path::Path::new(path).extension()?.to_str()?.to_ascii_lowercase();
+    Some(match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "bmp" => "image/bmp",
+        _ => return None,
+    })
 }
 
 pub struct StatsCache {
@@ -135,6 +203,12 @@ pub struct App {
     pub anim_epoch: std::time::Instant,
     /// token counts of the answer being streamed (from the server)
     pub usage_now: Option<(u64, u64)>,
+    /// speed of the last answer (tokens per second)
+    pub last_tps: Option<f64>,
+    /// picture waiting to go with the next message: (file name, data URL)
+    pub pending_image: Option<(String, String)>,
+    /// "not enough memory" popup before starting a server
+    pub mem_ask: Option<MemAsk>,
     /// characters sent in the current request (for estimates)
     pub req_chars: usize,
     // --- stats: usage tab ---
@@ -343,6 +417,7 @@ pub const COMMANDS: &[Command] = &[
     Command { name: "/retry", aliases: &[], args: "", desc: "ask the last question again" },
     Command { name: "/undo", aliases: &[], args: "", desc: "remove the last exchange" },
     Command { name: "/export", aliases: &["/save"], args: "[file]", desc: "save chat as Markdown" },
+    Command { name: "/image", aliases: &["/img"], args: "<file>", desc: "attach a picture to the next message" },
     Command { name: "/status", aliases: &[], args: "", desc: "model, server and settings" },
     Command { name: "/settings", aliases: &["/set", "/config"], args: "", desc: "settings popup" },
     Command { name: "/effort", aliases: &[], args: "[low|medium|high]", desc: "reasoning effort" },
@@ -520,6 +595,9 @@ impl App {
             show_thinking: false,
             anim_epoch: std::time::Instant::now(),
             usage_now: None,
+            last_tps: None,
+            pending_image: None,
+            mem_ask: None,
             req_chars: 0,
             stats_tab: 0,
             usage_month: String::new(),
@@ -543,7 +621,11 @@ impl App {
         self.cfg.last_model = self.models[idx].name.clone();
         self.cfg.save();
         match self.models[idx].backend {
-            Backend::LlamaCpp => self.enter_chat(idx),
+            Backend::LlamaCpp => {
+                if !self.ask_memory(idx, true) {
+                    self.enter_chat(idx);
+                }
+            }
             // Transformers backend runs its own process outside the TUI
             Backend::Transformers | Backend::Vllm => self.launch = Some(idx),
         }
@@ -558,6 +640,8 @@ impl App {
         self.rx = None;
         self.chat_modal = false;
         self.scroll_top = None;
+        self.last_tps = None;
+        self.pending_image = None;
         // start the server if it is down (loads while the user reads the logo)
         let m = &self.models[idx];
         if let Some(u) = &m.unit {
@@ -583,6 +667,7 @@ impl App {
         self.ph_idx = self.ph_idx.wrapping_add(1); // rotate placeholder for next empty input
         let mut um = Msg::new(Role::User, text.clone());
         um.plan = self.mode == ChatMode::Plan;
+        um.image = self.pending_image.take().map(|(_, url)| url);
         self.msgs.push(um);
         self.msgs.push(Msg::new(Role::Assistant, String::new()));
 
@@ -600,9 +685,16 @@ impl App {
             if m.text.is_empty() {
                 continue;
             }
-            arr.push(serde_json::json!({"role": role, "content": m.text}));
+            match &m.image {
+                Some(url) => arr.push(serde_json::json!({"role": role, "content": [
+                    {"type": "text", "text": m.text},
+                    {"type": "image_url", "image_url": {"url": url}},
+                ]})),
+                None => arr.push(serde_json::json!({"role": role, "content": m.text})),
+            }
         }
-        self.req_chars = arr.iter().map(|m| m["content"].as_str().map_or(0, |c| c.chars().count())).sum();
+        let chars = |c: &serde_json::Value| c.as_str().or_else(|| c[0]["text"].as_str()).map_or(0, |c| c.chars().count());
+        self.req_chars = arr.iter().map(|m| chars(&m["content"])).sum();
         let model = &self.models[self.chat_model];
         let body = serde_json::json!({
             "model": model.name,
@@ -640,6 +732,7 @@ impl App {
                         }
                     }
                     stream::Ev::Usage(p, c) => self.usage_now = Some((p, c)),
+                    stream::Ev::Speed(t) => self.last_tps = Some(t),
                     stream::Ev::Done => {
                         done = true;
                         break;
@@ -734,7 +827,9 @@ impl App {
             }
             "/model" => {
                 if let Some(i) = self.resolve_model(arg) {
-                    self.enter_chat(i);
+                    if !self.ask_memory(i, true) {
+                        self.enter_chat(i);
+                    }
                 } else if self.models.is_empty() {
                     self.sys("no models in this profile (profiles → m to edit)".into());
                 } else {
@@ -787,6 +882,7 @@ impl App {
                     self.sys("nothing to retry".into());
                 }
             }
+            "/image" => self.attach_image(arg),
             "/status" => {
                 self.refresh_running(); // live probe, not the menu's last tick
                 let m = &self.models[self.chat_model];
@@ -836,9 +932,11 @@ impl App {
         match p.kind {
             PickKind::Model => {
                 if p.idx < self.models.len() && p.idx != self.chat_model {
-                    self.enter_chat(p.idx);
-                    let label = self.models[p.idx].label.clone();
-                    self.toast(format!("✓ {label}"));
+                    if !self.ask_memory(p.idx, true) {
+                        self.enter_chat(p.idx);
+                        let label = self.models[p.idx].label.clone();
+                        self.toast(format!("✓ {label}"));
+                    }
                 }
             }
             PickKind::Effort => {
@@ -1346,6 +1444,9 @@ impl App {
         if self.menu_idx >= self.models.len() {
             return;
         }
+        if action == "start" && self.ask_memory(self.menu_idx, false) {
+            return;
+        }
         let m = &self.models[self.menu_idx];
         match &m.unit {
             Some(u) => {
@@ -1361,6 +1462,89 @@ impl App {
             None => {
                 self.status = format!("{}: no server unit", m.label);
             }
+        }
+    }
+
+    /// Before starting a stopped server: if its files do not fit in free
+    /// RAM + VRAM, open the memory popup and return true (caller waits).
+    pub fn ask_memory(&mut self, idx: usize, chat: bool) -> bool {
+        let Some(m) = self.models.get(idx) else { return false };
+        if m.unit.is_none() || self.running.get(idx).copied().unwrap_or(false) {
+            return false;
+        }
+        let size = |m: &Model| stats::file_bytes(&m.path) + m.mmproj.as_deref().map_or(0, stats::file_bytes);
+        let need = size(m);
+        // what each other running server really holds; its mmapped model file
+        // still counts as "available" page cache for Linux, so take that out
+        let mut file_pages = 0;
+        let running: Vec<(usize, u64)> = (0..self.models.len())
+            .filter(|&j| j != idx && self.running.get(j).copied().unwrap_or(false))
+            .filter_map(|j| {
+                let (file, ram, vram) = stats::unit_usage(self.models[j].unit.as_deref()?)?;
+                file_pages += file;
+                Some((j, ram + vram))
+            })
+            .collect();
+        let free = (stats::mem_available() + stats::vram_free()).saturating_sub(file_pages);
+        let stop = plan_stops(need, free, &running);
+        if stop.is_empty() {
+            return false;
+        }
+        self.mem_ask = Some(MemAsk { idx, chat, need, free, stop });
+        true
+    }
+
+    /// Memory popup answer: y = stop the listed servers, then go on;
+    /// s = go on without stopping; esc = cancel.
+    pub fn answer_memory(&mut self, stop: bool) {
+        let Some(a) = self.mem_ask.take() else { return };
+        if stop {
+            for &j in &a.stop {
+                if let Some(u) = self.models[j].unit.clone() {
+                    stats::unit_ctl("stop", &u);
+                }
+            }
+            self.refresh_running();
+        }
+        if a.chat {
+            self.enter_chat(a.idx);
+        } else if let Some(u) = self.models[a.idx].unit.clone() {
+            let label = self.models[a.idx].label.clone();
+            self.status = if stats::unit_ctl("start", &u) { format!("start {label} ✓") } else { format!("start {label} failed") };
+            self.refresh_running();
+        }
+    }
+
+    /// `/image <file>`: read a picture and keep it for the next message.
+    pub fn attach_image(&mut self, arg: &str) {
+        if arg.is_empty() {
+            self.sys(match &self.pending_image {
+                Some((n, _)) => format!("📎 {n} goes with your next message (/image <file> to change)"),
+                None => "usage: /image <file>  (png, jpg, webp, gif, bmp)".into(),
+            });
+            return;
+        }
+        if self.models.get(self.chat_model).is_none_or(|m| m.mmproj.is_none()) {
+            self.sys("this model can't see pictures (no mmproj vision file in its models.toml entry)".into());
+            return;
+        }
+        let path = match arg.strip_prefix("~/") {
+            Some(r) => dirs::home_dir().map(|h| h.join(r)).unwrap_or_else(|| r.into()),
+            None => std::path::PathBuf::from(arg),
+        };
+        let shown = tilde(&path);
+        let Some(mime) = image_mime(&path.display().to_string()) else {
+            self.sys(format!("not a picture: {shown}  (png, jpg, webp, gif, bmp)"));
+            return;
+        };
+        match std::fs::read(&path) {
+            Ok(b) if b.len() > 20 << 20 => self.sys(format!("picture too big: {shown} ({}, max 20 MB)", gb(b.len() as u64))),
+            Ok(b) => {
+                let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(shown);
+                self.sys(format!("📎 {name} attached · it goes with your next message"));
+                self.pending_image = Some((name, format!("data:{mime};base64,{}", base64(&b))));
+            }
+            Err(e) => self.sys(format!("can't read {shown}: {e}")),
         }
     }
 
@@ -1887,5 +2071,65 @@ mod tests {
         assert_eq!(a.input, "two");
         a.history_next();
         assert_eq!(a.input, "");
+    }
+
+    #[test]
+    fn plan_stops_picks_largest_first() {
+        const G: u64 = 1_000_000_000;
+        // fits already: nothing to stop
+        assert!(plan_stops(10 * G, 20 * G, &[(0, 20 * G)]).is_empty());
+        // Inkling 17 GB with 12.8 GB free, 35B (22 GB) and 4B (3 GB) running: stop only the 35B
+        assert_eq!(plan_stops(17 * G, 12 * G + 800_000_000, &[(1, 3 * G), (0, 22 * G)]), vec![0]);
+        // nothing running: nothing to offer
+        assert!(plan_stops(17 * G, 5 * G, &[]).is_empty());
+    }
+
+    #[test]
+    fn base64_and_mime() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+        assert_eq!(image_mime("a/B.JPG"), Some("image/jpeg"));
+        assert_eq!(image_mime("x.png"), Some("image/png"));
+        assert_eq!(image_mime("notes.txt"), None);
+    }
+
+    #[test]
+    fn image_needs_vision_model_and_goes_with_next_message() {
+        let mut a = app();
+        let dir = crate::paths::config_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        let pic = dir.join("dot.png");
+        std::fs::write(&pic, b"\x89PNG fake").unwrap();
+        a.chat_command(&format!("/image {}", pic.display()));
+        assert!(a.pending_image.is_none(), "no mmproj: refused");
+        a.models[0].mmproj = Some("/x/mmproj.gguf".into());
+        a.chat_command(&format!("/image {}", pic.display()));
+        let (name, url) = a.pending_image.clone().unwrap();
+        assert_eq!(name, "dot.png");
+        assert!(url.starts_with("data:image/png;base64,"));
+        a.chat_command("/image notes.txt");
+        assert!(a.pending_image.is_some(), "a bad file keeps the old picture");
+        a.input = "what is this?".into();
+        a.send();
+        assert!(a.pending_image.is_none());
+        let u = a.msgs.iter().rev().find(|m| m.role == Role::User).unwrap();
+        assert_eq!(u.image.as_deref(), Some(url.as_str()));
+    }
+
+    #[test]
+    fn speed_shown_after_answer() {
+        let mut a = app();
+        a.input = "q".into();
+        a.send();
+        let (tx, rx) = std::sync::mpsc::channel();
+        a.rx = Some(rx);
+        tx.send(stream::Ev::Token("Hi".into())).unwrap();
+        tx.send(stream::Ev::Speed(10.25)).unwrap();
+        tx.send(stream::Ev::Done).unwrap();
+        a.drain_stream();
+        assert_eq!(a.last_tps, Some(10.25));
     }
 }
