@@ -16,6 +16,8 @@ pub struct Config {
     /// name of the last model launched (menu preselects it)
     #[serde(default)]
     pub last_model: String,
+    /// chat: lines moved per mouse-wheel tick (1-10)
+    pub scroll_lines: u32,
 }
 
 impl Default for Config {
@@ -28,6 +30,7 @@ impl Default for Config {
             reasoning: "auto".into(),
             color: "on".into(),
             last_model: String::new(),
+            scroll_lines: 3,
         }
     }
 }
