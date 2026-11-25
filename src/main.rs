@@ -311,6 +311,16 @@ fn run(term: &mut Term, app: &mut App) -> io::Result<()> {
 
 fn handle_key(app: &mut App, k: KeyEvent) {
     let code = k.code;
+    // memory popup: y = stop the other server(s) first, s = start anyway, esc = cancel
+    if app.mem_ask.is_some() {
+        match code {
+            KeyCode::Char('y') | KeyCode::Enter => app.answer_memory(true),
+            KeyCode::Char('s') => app.answer_memory(false),
+            KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('q') => app.mem_ask = None,
+            _ => {}
+        }
+        return;
+    }
     // update popup: u = update now, n = skip this version, esc = later
     if app.update_popup {
         match code {

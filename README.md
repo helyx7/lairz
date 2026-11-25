@@ -9,7 +9,7 @@
 </pre>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-1.8.3.1-ee2c2c">
+  <img alt="version" src="https://img.shields.io/badge/version-1.9.0.0-ee2c2c">
   <img alt="rust" src="https://img.shields.io/badge/rust-%E2%89%A51.88-ee2c2c?logo=rust&logoColor=white">
   <img alt="tui" src="https://img.shields.io/badge/TUI-ratatui-8c1818">
   <img alt="platform" src="https://img.shields.io/badge/linux-CachyOS%20%C2%B7%20Arch%20%C2%B7%20Fedora%20%C2%B7%20Debian%20%C2%B7%20NixOS-111111?logo=linux&logoColor=white">
@@ -42,7 +42,7 @@ What a fresh install looks like (default LAIRZ profile, Blood theme, skull; the 
   ████  █  █  ███  █  █  ████     ████▄▄▄▄████
   ▀▀▀▀  ▀  ▀  ▀▀▀  ▀  ▀  ▀▀▀▀     ████████████
                                    ▀▀ ▀▀ ▀▀ ▀▀
-  LAIRZ  ·  local AI model manager  ·  v1.8.3.1
+  LAIRZ  ·  local AI model manager  ·  v1.9.0.0
 
    ▌ 1 ○ Example 8B (edit me)        missing   :8080 llama.cpp
 
@@ -177,6 +177,8 @@ Setup also makes your own launch command (for example `lair`).
 
 Each model shows `●` when its server is up (`○` down), its size and port. `⏎` or `1`-`9` opens the chat, `x` starts/stops its server, `R` restarts it, `s` settings, `p` profiles, `t` stats, `?` keys, `q` quits.
 
+**Not enough memory?** Before a stopped server starts, LairZ compares the model's files with free RAM + GPU memory (it measures what the running servers really hold). If it won't fit, a popup names the server(s) to stop: `y` stops them and goes on, `s` starts anyway, `esc` cancels.
+
 ### Chat
 
 - Type and press `⏎`. The answer streams in; a turning, bouncing **✕** shows it is working.
@@ -186,6 +188,8 @@ Each model shows `●` when its server is up (`○` down), its size and port. `�
 - **Commands** — type `/` for the command popup (`↑↓` pick, `Tab` complete, `⏎` run). Commands that take an argument also open a picker when used without one.
 - **Copy** — drag over text with the mouse: it's copied when you let go (`✓ copied` appears). `/copy` copies the last answer.
 - **Scroll** — mouse wheel, `PgUp`/`PgDn`, `Shift-↑↓`; `End` jumps back to the bottom.
+- **Speed** — after each answer the line under the input shows how fast it was (`12.3 t/s`).
+- **Pictures** — `/image <file>` attaches a png/jpg/webp/gif/bmp to your next message (`📎 picture` shows under the input). Needs a model with an `mmproj` vision file.
 
 | command | what it does |
 |---------|--------------|
@@ -198,6 +202,7 @@ Each model shows `●` when its server is up (`○` down), its size and port. `�
 | `/retry` | ask the last question again |
 | `/undo` | remove the last question + answer |
 | `/export [file]` | save the chat as Markdown (no arg: popup with a default path) |
+| `/image <file>` (`/img`) | attach a picture to the next message (vision models) |
 | `/status` | model, server, settings |
 | `/settings` | settings popup |
 | `/effort [low\|medium\|high]` | reasoning effort (no arg: picker) |
@@ -267,6 +272,7 @@ History is kept forever, one file per month: `~/.local/share/lairz/usage/YYYY-MM
 | no thinking preview | start `llama-server` with `--jinja` and use a model that thinks (e.g. Qwen3) |
 | copy does nothing | your terminal needs OSC 52 (kitty, foot, wezterm, alacritty, ghostty) or install `wl-copy` / `xclip`; in tmux: `set -g set-clipboard on` |
 | `lairz: command not found` | add `~/.local/bin` to your PATH (the installer prints how) |
+| `this model can't see pictures` | add the model's `mmproj = "…"` vision file to its `models.toml` entry |
 | `models.toml error` in profiles | the file has a typo; `m` to fix it (LairZ never overwrites it) |
 
 ## Files
