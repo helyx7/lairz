@@ -1,0 +1,20 @@
+# Example systemd --user unit for one llama-server (one per model/port).
+# Install:
+#   mkdir -p ~/.config/systemd/user
+#   cp llama-server.service ~/.config/systemd/user/
+#   # edit ExecStart: path to llama-server, your model, port
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now llama-server.service
+# Then set  unit = "llama-server.service"  for that model in models.toml,
+# and x / R in the LairZ menu start, stop and restart it.
+
+[Unit]
+Description=llama.cpp server (LairZ example)
+After=network.target
+
+[Service]
+ExecStart=%h/llama.cpp/build/bin/llama-server -m %h/models/example-8b-Q4_K_M.gguf --host 127.0.0.1 --port 8080 --jinja -ngl 99
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
