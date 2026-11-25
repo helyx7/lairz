@@ -9,7 +9,7 @@
 </pre>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-1.4.1.0-ee2c2c">
+  <img alt="version" src="https://img.shields.io/badge/version-1.5.0.0-ee2c2c">
   <img alt="rust" src="https://img.shields.io/badge/rust-%E2%89%A51.88-ee2c2c?logo=rust&logoColor=white">
   <img alt="tui" src="https://img.shields.io/badge/TUI-ratatui-8c1818">
   <img alt="platform" src="https://img.shields.io/badge/linux-CachyOS%20%C2%B7%20Arch%20%C2%B7%20Fedora%20%C2%B7%20Debian%20%C2%B7%20NixOS-111111?logo=linux&logoColor=white">
@@ -59,7 +59,7 @@ The author's own profile (ZOKO57, Blood theme, skull):
 - **Full-screen chat** — streams from the model's llama.cpp server (OpenAI API). Scrollable transcript with auto-follow, input history, safe multi-line paste, slash commands with a popup (`/copy`, `/retry`, `/undo`, `/export`, `/status`, `/menu`…).
 - **Server control** — `x` start/stop, `R` restart (systemd `--user` units).
 - **Settings** — effort, context, threads, temperature, reasoning, color, wheel scroll speed, update check, think preview. Screen + in-chat popup.
-- **Stats** — GPU VRAM/util/temp (nvidia-smi), running servers, model presence + size.
+- **Stats** — *system*: GPU VRAM/util/temp (nvidia-smi), running servers, model presence + size; *usage*: token history per month with a daily bar chart on a grid, per-model totals and filter.
 - **Profiles + setup** — up to 3 profiles, each with its own generated logo, gradient theme, art (20 built-in or your own text/image) and model list; first-run setup wizard.
 - **Popups** — keys (`F1`), settings (`/settings`), update available (on start), copy toast.
 - **Select = copy** — drag in the chat to select, release to copy (no `Shift`).
@@ -199,6 +199,17 @@ The logo and model name always open the transcript: scroll up (or `Home`) to see
 | anywhere | `F1` | keys popup |
 | | `Ctrl-C` | quit |
 
+## Token usage
+
+Every answer is logged with the server's exact token counts (`usage` from llama-server; estimated at ~4 chars/token and marked `≈` if a server sends none) to one file per month: `~/.local/share/lairz/usage/YYYY-MM.jsonl` (UTC). Nothing is ever deleted, so it is your full history.
+
+Open **Stats** (`t`) and press `Tab` (or `u`) for the **usage** view:
+
+- daily bar chart for the month on a grid (25 / 50 / 75 / 100 % lines, `▲` = today)
+- answers, prompt / completion / total tokens
+- per-model table; `↑↓` picks *all models* or one model (the chart follows)
+- `←→` browses older months
+
 ## Setup & profiles
 
 **First start** opens a setup wizard (run it again any time with `lairz setup`):
@@ -307,6 +318,7 @@ src/
   font.rs      4-row block font for generated logos
   art.rs       art library (art.txt + skull) and text/image import
   paths.rs     config/data folders
+  usage.rs     token usage history (monthly JSONL) + aggregation
   clipboard.rs OSC 52 + wl-copy/xclip/xsel copy (no extra crates)
   stream.rs    streaming chat worker (OpenAI API)
   chat.rs      plain-terminal header (transformers path)

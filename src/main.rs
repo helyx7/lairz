@@ -15,6 +15,7 @@ mod setup;
 mod stats;
 mod ui;
 mod update;
+mod usage;
 
 /// Four-level version (MAJOR.FEATURE.CHANGE.FIX) from the VERSION file.
 /// Cargo.toml only holds the first three levels (semver).
@@ -397,7 +398,32 @@ fn handle_key(app: &mut App, k: KeyEvent) {
             _ => {}
         },
         Screen::Stats => match code {
-            KeyCode::Char('r') => app.refresh_stats(),
+            KeyCode::Tab | KeyCode::BackTab => {
+                app.stats_tab ^= 1;
+                if app.stats_tab == 1 {
+                    app.load_usage();
+                }
+            }
+            KeyCode::Char('u') => {
+                app.stats_tab = 1;
+                app.load_usage();
+            }
+            KeyCode::Left | KeyCode::Char('h') if app.stats_tab == 1 => app.usage_month_step(-1),
+            KeyCode::Right | KeyCode::Char('l') if app.stats_tab == 1 => app.usage_month_step(1),
+            KeyCode::Up | KeyCode::Char('k') if app.stats_tab == 1 => {
+                let n = usage::by_model(&app.usage_cache).len() + 1;
+                app.usage_model = (app.usage_model + n - 1) % n;
+            }
+            KeyCode::Down | KeyCode::Char('j') if app.stats_tab == 1 => {
+                let n = usage::by_model(&app.usage_cache).len() + 1;
+                app.usage_model = (app.usage_model + 1) % n;
+            }
+            KeyCode::Char('r') => {
+                app.refresh_stats();
+                if app.stats_tab == 1 {
+                    app.load_usage();
+                }
+            }
             KeyCode::Esc => app.screen = Screen::Menu,
             _ => {}
         },
