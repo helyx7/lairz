@@ -54,6 +54,11 @@ pub struct App {
     pub ph_idx: usize,
     /// settings modal open over the chat screen
     pub chat_modal: bool,
+    /// chat scroll: None = follow the bottom (auto-scroll while streaming),
+    /// Some(top) = pinned to this first visible line (user scrolled up)
+    pub scroll_top: Option<usize>,
+    /// (total lines, visible height) from the last chat draw, used to clamp scrolling
+    pub chat_view: std::cell::Cell<(usize, usize)>,
 }
 
 pub const PLACEHOLDERS: &[&str] = &[
@@ -103,6 +108,8 @@ impl App {
             rx: None,
             ph_idx: 0,
             chat_modal: false,
+            scroll_top: None,
+            chat_view: std::cell::Cell::new((0, 0)),
         };
         // preselect the last-used model
         if !app.cfg.last_model.is_empty() {
@@ -137,6 +144,7 @@ impl App {
         self.streaming = false;
         self.rx = None;
         self.chat_modal = false;
+        self.scroll_top = None;
         // start the server if it is down (loads while the user reads the logo)
         let m = &self.models[idx];
         if let Some(u) = &m.unit {
@@ -161,6 +169,7 @@ impl App {
             return;
         }
         self.input.clear();
+        self.scroll_top = None; // jump back to the bottom on send
         self.ph_idx = self.ph_idx.wrapping_add(1); // rotate placeholder for next empty input
         self.msgs.push(Msg { role: Role::User, text: text.clone() });
         self.msgs.push(Msg { role: Role::Assistant, text: String::new() });
@@ -235,6 +244,7 @@ impl App {
             "/clear" => {
                 self.msgs.clear();
                 self.msgs.push(Msg { role: Role::System, text: String::new() });
+                self.scroll_top = None;
                 self.ph_idx = self.ph_idx.wrapping_add(1);
             }
             "/help" | "/command" | "/commands" => {
@@ -276,6 +286,58 @@ impl App {
 
     fn sys(&mut self, text: String) {
         self.msgs.push(Msg { role: Role::System, text });
+        self.scroll_top = None; // show the new system line
+    }
+
+    // --- chat scrolling ---
+
+    /// Highest valid first-visible-line index for the current transcript.
+    fn scroll_max(&self) -> usize {
+        let (total, h) = self.chat_view.get();
+        total.saturating_sub(h)
+    }
+
+    pub fn scroll_up(&mut self, n: usize) {
+        let max = self.scroll_max();
+        if max == 0 {
+            return;
+        }
+        let cur = self.scroll_top.unwrap_or(max).min(max);
+        self.scroll_top = Some(cur.saturating_sub(n));
+    }
+
+    pub fn scroll_down(&mut self, n: usize) {
+        if let Some(t) = self.scroll_top {
+            let nt = t + n;
+            // reaching the bottom re-enables follow mode
+            self.scroll_top = if nt >= self.scroll_max() { None } else { Some(nt) };
+        }
+    }
+
+    pub fn scroll_to_top(&mut self) {
+        if self.scroll_max() > 0 {
+            self.scroll_top = Some(0);
+        }
+    }
+
+    pub fn scroll_to_bottom(&mut self) {
+        self.scroll_top = None;
+    }
+
+    /// One page = visible height minus a little overlap for context.
+    pub fn page(&self) -> usize {
+        self.chat_view.get().1.saturating_sub(2).max(1)
+    }
+
+    /// Lines hidden below the view (0 when following the bottom).
+    pub fn lines_below(&self) -> usize {
+        match self.scroll_top {
+            None => 0,
+            Some(t) => {
+                let (total, h) = self.chat_view.get();
+                total.saturating_sub(t.min(self.scroll_max()) + h)
+            }
+        }
     }
 
     fn resolve_model(&self, arg: &str) -> Option<usize> {

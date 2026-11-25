@@ -10,7 +10,7 @@
 </pre>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-0.5.7-ee2c2c">
+  <img alt="version" src="https://img.shields.io/badge/version-0.5.8.0-ee2c2c">
   <img alt="rust" src="https://img.shields.io/badge/rust-1.100-ee2c2c?logo=rust&logoColor=white">
   <img alt="tui" src="https://img.shields.io/badge/TUI-ratatui-8c1818">
   <img alt="platform" src="https://img.shields.io/badge/platform-Linux-111111?logo=linux&logoColor=white">
@@ -56,6 +56,19 @@ Selecting a llama.cpp model opens a **full-screen in-TUI chat** (no drop to a pl
 | `/skills` | (stub) |
 | `/exit`, `esc` | back to menu |
 
+### Scrolling
+
+The transcript follows new tokens automatically. Scroll up and it stays put while the model keeps writing; a `↓ N more lines · End to jump` hint appears on the input box.
+
+| key | action |
+|-----|--------|
+| mouse wheel | scroll 3 lines |
+| `PgUp` / `PgDn` | scroll a page |
+| `Shift-↑` / `Shift-↓` | scroll a line |
+| `Home` / `End` | top / back to bottom (follow) |
+
+Mouse capture is on, so hold `Shift` while dragging to select text in kitty and most terminals.
+
 `Ctrl-C` quits. The launch screen shows the logo (`src/logo.txt`) with the model name under it.
 
 ## Customize models
@@ -77,6 +90,17 @@ note    = ""                        # optional warning line
 ```
 
 Number keys `1`–`9` launch a model directly. The last model you launched is preselected next time (`last_model` in `config.toml`).
+
+## Versioning
+
+Four levels: `MAJOR.FEATURE.CHANGE.FIX` (stored in `VERSION`; `Cargo.toml` keeps the first three for semver).
+
+- `FIX` (0.0.0.1) — tiny fix or polish
+- `CHANGE` (0.0.1.0) — normal change
+- `FEATURE` (0.1.0.0) — new feature
+- `MAJOR` (1.0.0.0) — big redesign
+
+Bump with `scripts/bump.sh 0.5.8.1` (updates `VERSION`, `Cargo.toml`, `Cargo.lock`, README badge).
 
 ## Update
 

@@ -1,6 +1,8 @@
 use crate::app::{App, Role, Screen};
 use ratatui::prelude::*;
-use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+use ratatui::widgets::{
+    Block, Borders, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState,
+};
 
 // red ramp (bright top -> dark) for a 3D-lit look; no backgrounds anywhere
 const L0: Color = Color::Rgb(255, 92, 92);
@@ -83,7 +85,7 @@ fn draw_subtitle(f: &mut Frame, area: Rect) {
         Span::styled("57", Style::default().fg(WHITE).add_modifier(Modifier::BOLD)),
         Span::styled("  ·  local AI model manager  ·  ", Style::default().fg(DIM)),
         Span::styled(
-            format!("v{}", env!("CARGO_PKG_VERSION")),
+            format!("v{}", crate::version()),
             Style::default().fg(RED_DIM),
         ),
     ]);
@@ -473,12 +475,26 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
             lines.push(Line::from(""));
         }
     }
-    // bottom-pin
-    if lines.len() > h {
-        let start = lines.len() - h;
-        lines = lines.split_off(start);
+    // viewport: follow the bottom unless the user scrolled up (app.scroll_top)
+    let total = lines.len();
+    app.chat_view.set((total, h));
+    let max_top = total.saturating_sub(h);
+    let top = app.scroll_top.map_or(max_top, |t| t.min(max_top));
+    let visible: Vec<Line> = lines.into_iter().skip(top).take(h).collect();
+    f.render_widget(Paragraph::new(visible), pad(body));
+
+    // thin scrollbar in the right margin, only when there is something to scroll
+    if total > h {
+        let mut st = ScrollbarState::new(max_top).position(top);
+        let sb = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+            .begin_symbol(None)
+            .end_symbol(None)
+            .track_symbol(Some("│"))
+            .track_style(Style::default().fg(Color::Rgb(40, 14, 14)))
+            .thumb_symbol("┃")
+            .thumb_style(Style::default().fg(RED_DIM));
+        f.render_stateful_widget(sb, body, &mut st);
     }
-    f.render_widget(Paragraph::new(lines), pad(body));
 
     // input: a complete box; empty shows a rotating dim-red placeholder
     let input_line = if app.streaming {
@@ -497,14 +513,23 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
             Span::styled("▌", Style::default().fg(RED_DIM)),
         ])
     };
-    f.render_widget(
-        Paragraph::new(input_line).block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(RED_DIM)),
-        ),
-        chunks[2],
-    );
+    let mut input_block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(RED_DIM));
+    // scrolled up: say how much is below and how to get back (like opencode / Claude Code)
+    let below = app.lines_below();
+    if below > 0 {
+        let more = if app.streaming { "lines · streaming" } else { "more lines" };
+        input_block = input_block.title_top(
+            Line::from(vec![
+                Span::styled(format!(" ↓ {below} {more} · "), Style::default().fg(RED)),
+                Span::styled("End", Style::default().fg(WHITE).add_modifier(Modifier::BOLD)),
+                Span::styled(" to jump ", Style::default().fg(RED)),
+            ])
+            .right_aligned(),
+        );
+    }
+    f.render_widget(Paragraph::new(input_line).block(input_block), chunks[2]);
 }
 
 /// A small horizontal meter: filled red, empty dim.

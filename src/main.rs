@@ -8,11 +8,17 @@ mod model;
 mod stats;
 mod ui;
 
+/// Four-level version (MAJOR.FEATURE.CHANGE.FIX) from the VERSION file.
+/// Cargo.toml only holds the first three levels (semver).
+pub fn version() -> &'static str {
+    include_str!("../VERSION").trim()
+}
+
 use app::{App, Screen};
 use crossterm::{
     event::{
         self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
-        KeyModifiers,
+        KeyModifiers, MouseEventKind,
     },
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
@@ -22,6 +28,9 @@ use std::io::{self, Stdout, Write};
 use std::time::Duration;
 
 type Term = Terminal<CrosstermBackend<Stdout>>;
+
+/// Lines moved per mouse-wheel tick in the chat.
+const SCROLL_LINES: usize = 3;
 
 fn setup() -> io::Result<Term> {
     enable_raw_mode()?;
@@ -46,11 +55,11 @@ fn main() -> io::Result<()> {
         match cmd.as_str() {
             "update" => return cmd_update(),
             "-v" | "--version" | "version" => {
-                println!("zoko {}", env!("CARGO_PKG_VERSION"));
+                println!("zoko {}", version());
                 return Ok(());
             }
             "-h" | "--help" | "help" => {
-                println!("zoko {}  —  local AI model manager", env!("CARGO_PKG_VERSION"));
+                println!("zoko {}  —  local AI model manager", version());
                 println!("usage: zoko [update|version|help]   (no args: launch the TUI)");
                 return Ok(());
             }
@@ -80,7 +89,7 @@ fn cmd_update() -> io::Result<()> {
     let repo = home.join("tools/zoko57");
     let dest = home.join(".local/bin/zoko");
 
-    let old = env!("CARGO_PKG_VERSION");
+    let old = version();
     println!("\x1b[1;31mzoko update\x1b[0m  (current v{old})");
 
     let step = |label: &str, c: &mut Command| -> io::Result<()> {
@@ -143,18 +152,27 @@ fn run(term: &mut Term, app: &mut App) -> io::Result<()> {
         // short poll while streaming so tokens render smoothly
         let timeout = if app.streaming { 40 } else { 1000 };
         if event::poll(Duration::from_millis(timeout))? {
-            if let Event::Key(k) = event::read()? {
-                if k.kind != KeyEventKind::Press {
-                    continue;
+            match event::read()? {
+                Event::Key(k) => {
+                    if k.kind != KeyEventKind::Press {
+                        continue;
+                    }
+                    // Ctrl-C / Ctrl-D always quit cleanly (raw mode eats the signal).
+                    if k.modifiers.contains(KeyModifiers::CONTROL)
+                        && matches!(k.code, KeyCode::Char('c') | KeyCode::Char('d'))
+                    {
+                        app.quit = true;
+                        continue;
+                    }
+                    handle_key(app, k);
                 }
-                // Ctrl-C / Ctrl-D always quit cleanly (raw mode eats the signal).
-                if k.modifiers.contains(KeyModifiers::CONTROL)
-                    && matches!(k.code, KeyCode::Char('c') | KeyCode::Char('d'))
-                {
-                    app.quit = true;
-                    continue;
-                }
-                handle_key(app, k);
+                // mouse wheel scrolls the chat transcript
+                Event::Mouse(m) if app.screen == Screen::Chat && !app.chat_modal => match m.kind {
+                    MouseEventKind::ScrollUp => app.scroll_up(SCROLL_LINES),
+                    MouseEventKind::ScrollDown => app.scroll_down(SCROLL_LINES),
+                    _ => {}
+                },
+                _ => {}
             }
         } else {
             match app.screen {
@@ -170,7 +188,7 @@ fn handle_key(app: &mut App, k: KeyEvent) {
     let code = k.code;
     // Chat has its own key handling (typing), so branch before the global 'q'.
     if app.screen == Screen::Chat {
-        handle_chat_key(app, code);
+        handle_chat_key(app, k);
         return;
     }
     // global quit
@@ -222,7 +240,9 @@ fn handle_key(app: &mut App, k: KeyEvent) {
     }
 }
 
-fn handle_chat_key(app: &mut App, code: KeyCode) {
+fn handle_chat_key(app: &mut App, k: KeyEvent) {
+    let code = k.code;
+    let shift = k.modifiers.contains(KeyModifiers::SHIFT);
     // settings modal captures keys first
     if app.chat_modal {
         match code {
@@ -236,6 +256,13 @@ fn handle_chat_key(app: &mut App, code: KeyCode) {
         return;
     }
     match code {
+        // --- transcript scrolling (works while streaming too) ---
+        KeyCode::PageUp => app.scroll_up(app.page()),
+        KeyCode::PageDown => app.scroll_down(app.page()),
+        KeyCode::Up if shift => app.scroll_up(1),
+        KeyCode::Down if shift => app.scroll_down(1),
+        KeyCode::Home => app.scroll_to_top(),
+        KeyCode::End => app.scroll_to_bottom(),
         KeyCode::Esc => app.screen = Screen::Menu,
         KeyCode::Enter => {
             if app.streaming {
