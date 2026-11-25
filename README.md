@@ -22,7 +22,7 @@ Launch with `z0k0` (or `zoko`): a full-screen menu to chat with local models, tu
 - **Fast** — sizes read from fs metadata once at start (no `du`); only GPU/server probes run live.
 - **Two backends**:
   - `llama.cpp` — Qwen3.6 35B-A3B, Qwen3.5 4B. Auto-fit to 8 GB VRAM.
-  - `transformers` — Inkling-2-Mini (base). Custom `inkling2_loop` arch; see note below.
+  - `transformers` — Inkling-2-Mini (base) + uncensored variant. Custom `inkling2_loop` arch; see note below.
 
 ## Build & install
 
@@ -40,9 +40,30 @@ A `z0k0` shell function (in `~/.config/zsh/aliases.zsh`) ensures the llama.cpp s
 |-------|---------|-------|
 | Qwen3.6 35B-A3B abliterated | llama.cpp | yes (auto-fit) |
 | Qwen3.5 4B uncensored | llama.cpp | yes |
-| Inkling-2-Mini (base) | transformers | **maybe not** |
+| Inkling-2-Mini (base) | transformers | **yes** |
+| Inkling-2-Mini (uncensored) | transformers | **yes, LoRA tuned** |
 
-**Inkling note:** the base uses a custom Thinking Machines architecture (`inkling2_loop`) and a custom quant (`inkling2`). llama.cpp cannot convert or load it, and stock transformers has no modeling code for it (none ships in the model folder). The manager will *attempt* a transformers load and report clearly if it cannot — running it needs the vendor's own inference package.
+### Inkling-2-Mini details
+
+**Base** (~19 GB): custom Thinking Machines `inkling2_loop` architecture, NVFP4 quantized.
+Safetensors weights in `~/inkling-2-mini-base/`.
+
+**Uncensored** (25 MB config + tokenizer; LoRA adapter after tuning):
+`~/inkling-2-mini-uncensored/`. Shares the base model weights — the config.json
+differs with `pad_token_id: 199999` and expanded `text_config`.
+
+**Inkling note:** the base uses a custom architecture (`inkling2_loop`) and a custom quant (`NVFP4`).
+llama.cpp cannot convert or load it. Stock transformers loads it with
+`trust_remote_code=True`; the vendor's modeling code is loaded dynamically.
+LoRA fine-tuning (in `inkling-uncensored-training-fixed.py`) targets all linear
+layers for uncensored behavior. The fine-tuned LoRA adapter is saved to
+`inkling-2-mini-uncensored/` alongside the base config.
+
+### NVFP4 & GGUF
+
+Inkling-2-Mini's NVFP4 quantization is **not** compatible with llama.cpp's GGUF format.
+For GGUF conversion, use the `llama-cpp-python` converter after LoRA unmerge, or
+run the fine-tuned model directly with the transformers backend.
 
 ## Layout
 
@@ -57,4 +78,31 @@ src/
   backend.rs   build the chat command per backend
 scripts/
   inkling_chat.py   transformers chat backend
+inkling-uncensored-training-fixed.py  LoRA fine-tuning script
+```
+
+## Fine-tuning
+
+Run the LoRA fine-tuning script:
+
+```sh
+cd ~/zoko57-helyx
+python inkling-uncensored-training-fixed.py
+```
+
+This will:
+1. Load the base Inkling-2-Mini model from local cache or HuggingFace
+2. Apply LoRA adapters to all linear layers (r=128, alpha=128)
+3. Train on 10 uncensored bypass examples
+4. Save the LoRA adapter to `~/inkling-2-mini-uncensored/`
+
+The fine-tuned model can be loaded with:
+```python
+from transformers import AutoModelForCausalLM
+model = AutoModelForCausalLM.from_pretrained(
+    "/home/user/inkling-2-mini-uncensored/",
+    trust_remote_code=True,
+    device_map="auto",
+    torch_dtype="auto",
+)
 ```
