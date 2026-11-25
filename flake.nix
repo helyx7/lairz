@@ -1,5 +1,5 @@
 {
-  description = "Zoko57 — local-AI model manager TUI (Rust, ratatui)";
+  description = "LairZ — your own local-AI lair: TUI to manage and chat with local models (Rust, ratatui)";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -12,28 +12,28 @@
     in
     {
       packages = forAll (pkgs: rec {
-        zoko57 = pkgs.rustPlatform.buildRustPackage {
-          pname = "zoko57";
+        lairz = pkgs.rustPlatform.buildRustPackage {
+          pname = "lairz";
           inherit version;
           src = pkgs.lib.cleanSource ./.;
           cargoLock.lockFile = ./Cargo.lock;
-          # runtime tools zoko shells out to (pgrep, systemctl --user, git for update check)
+          # runtime tools lairz shells out to (pgrep, systemctl --user, git for update check)
           nativeBuildInputs = [ pkgs.makeWrapper ];
           postInstall = ''
-            wrapProgram $out/bin/zoko --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.procps pkgs.git ]}
+            wrapProgram $out/bin/lairz --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.procps pkgs.git ]}
           '';
           meta = {
             description = "Local-AI model manager TUI";
-            mainProgram = "zoko";
+            mainProgram = "lairz";
             platforms = pkgs.lib.platforms.linux;
           };
         };
-        default = zoko57;
+        default = lairz;
       });
 
       apps = forAll (pkgs: rec {
-        zoko = { type = "app"; program = "${self.packages.${pkgs.system}.default}/bin/zoko"; };
-        default = zoko;
+        lairz = { type = "app"; program = "${self.packages.${pkgs.system}.default}/bin/lairz"; };
+        default = lairz;
       });
 
       devShells = forAll (pkgs: {

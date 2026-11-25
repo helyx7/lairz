@@ -438,7 +438,7 @@ fn draw_keys_modal(f: &mut Frame, area: Rect, app: &App) {
     }
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        format!("   esc close  ·  zoko v{}", crate::version()),
+        format!("   esc close  ·  lairz v{}", crate::version()),
         Style::default().fg(DIM),
     )));
     let _ = app;

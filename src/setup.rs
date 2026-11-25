@@ -208,7 +208,7 @@ fn is_ours(p: &std::path::Path) -> bool {
             return true;
         }
     }
-    // an older install of this app (zoko / lairz binary)
+    // an older install of this app (zoko = pre-rename, or lairz)
     std::process::Command::new(p)
         .arg("--version")
         .stdin(std::process::Stdio::null())

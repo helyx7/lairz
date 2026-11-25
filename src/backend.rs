@@ -57,8 +57,8 @@ pub fn chat_command(m: &Model, cfg: &Config) -> Result<Command, String> {
             if !std::path::Path::new(&m.path).exists() {
                 return Err(format!("model dir missing: {}", m.path));
             }
-            let home = dirs::home_dir().ok_or("no home dir")?;
-            let script = home.join("tools/zoko57/scripts/inkling_chat.py");
+            let src = crate::update::src_dir().ok_or("source checkout not found (set LAIRZ_SRC)")?;
+            let script = src.join("scripts/inkling_chat.py");
             if !script.exists() {
                 return Err(format!("backend script missing: {}", script.display()));
             }

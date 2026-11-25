@@ -1,11 +1,11 @@
 [package]
-name = "zoko57"
-version = "0.10.0"
+name = "lairz"
+version = "1.0.0"
 edition = "2021"
-description = "Zoko57 — personal local-AI model manager TUI"
+description = "LairZ — your own local-AI lair: a fast TUI to manage and chat with local models"
 
 [[bin]]
-name = "zoko"
+name = "lairz"
 path = "src/main.rs"
 
 [dependencies]

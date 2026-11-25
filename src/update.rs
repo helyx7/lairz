@@ -6,16 +6,20 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, Receiver};
 
-/// Where the zoko source checkout lives, first match wins:
-/// `$ZOKO_SRC`, the directory it was built from, then `~/tools/zoko57`.
+/// Where the source checkout lives, first match wins: `$LAIRZ_SRC` (or the
+/// old `$ZOKO_SRC`), the directory it was built from, `~/tools/lairz`,
+/// `~/tools/zoko57`.
 /// Only checkouts with a `.git` count (a Nix store copy has none).
 pub fn src_dir() -> Option<PathBuf> {
     let mut cands: Vec<PathBuf> = Vec::new();
-    if let Ok(p) = std::env::var("ZOKO_SRC") {
-        cands.push(PathBuf::from(p));
+    for var in ["LAIRZ_SRC", "ZOKO_SRC"] {
+        if let Ok(p) = std::env::var(var) {
+            cands.push(PathBuf::from(p));
+        }
     }
     cands.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")));
     if let Some(h) = dirs::home_dir() {
+        cands.push(h.join("tools/lairz"));
         cands.push(h.join("tools/zoko57"));
     }
     cands.into_iter().find(|p| p.join(".git").exists() && p.join("Cargo.toml").exists())
