@@ -41,6 +41,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         if app.update_popup {
             draw_update_modal(f, area, app);
         }
+        draw_toast(f, area, app);
         return;
     }
     let chunks = Layout::default()
@@ -68,6 +69,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     if app.update_popup {
         draw_update_modal(f, area, app);
     }
+    draw_toast(f, area, app);
 }
 
 fn draw_logo(f: &mut Frame, area: Rect) {
@@ -629,7 +631,28 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
     app.chat_view.set((total, h));
     let max_top = total.saturating_sub(h);
     let top = app.scroll_top.map_or(max_top, |t| t.min(max_top));
-    let visible: Vec<Line> = lines.into_iter().skip(top).take(h).collect();
+    // remember what is on screen so mouse selection can map cells → text
+    *app.chat_plain.borrow_mut() = lines
+        .iter()
+        .map(|l| l.spans.iter().map(|sp| sp.content.as_ref()).collect())
+        .collect();
+    app.chat_rect.set(pad(body));
+    app.chat_top.set(top);
+    let sel = app.sel.map(|s| s.ordered());
+    let visible: Vec<Line> = lines
+        .into_iter()
+        .enumerate()
+        .skip(top)
+        .take(h)
+        .map(|(i, l)| match sel {
+            Some((a, b)) if i >= a.0 && i <= b.0 => {
+                let from = if i == a.0 { a.1 } else { 0 };
+                let to = if i == b.0 { b.1 + 1 } else { usize::MAX };
+                highlight(l, from, to)
+            }
+            _ => l,
+        })
+        .collect();
     f.render_widget(Paragraph::new(visible), pad(body));
 
     // thin scrollbar in the right margin, only when there is something to scroll
@@ -682,6 +705,59 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
         );
     }
     f.render_widget(Paragraph::new(input_line).block(input_block), chunks[2]);
+}
+
+/// Restyle display columns [from, to) of a line as selected, keeping the
+/// original colors elsewhere. Empty selected lines get one marker cell.
+fn highlight<'a>(line: Line<'a>, from: usize, to: usize) -> Line<'a> {
+    use unicode_width::UnicodeWidthChar;
+    let sel_style = Style::default().bg(Color::Rgb(120, 26, 26)).fg(WHITE);
+    let mut out: Vec<Span<'a>> = Vec::new();
+    let mut col = 0usize;
+    for sp in line.spans {
+        let mut buf = String::new();
+        let mut buf_sel = false;
+        for c in sp.content.chars() {
+            let in_sel = col >= from && col < to;
+            if in_sel != buf_sel && !buf.is_empty() {
+                let st = if buf_sel { sel_style } else { sp.style };
+                out.push(Span::styled(std::mem::take(&mut buf), st));
+            }
+            buf_sel = in_sel;
+            buf.push(c);
+            col += c.width().unwrap_or(0);
+        }
+        if !buf.is_empty() {
+            out.push(Span::styled(buf, if buf_sel { sel_style } else { sp.style }));
+        }
+    }
+    if col <= from && to == usize::MAX {
+        out.push(Span::styled(" ", sel_style)); // show that an empty line is selected
+    }
+    Line::from(out)
+}
+
+/// Small toast in the top-right corner (e.g. "✓ copied 42 chars").
+fn draw_toast(f: &mut Frame, area: Rect, app: &App) {
+    let Some((msg, _)) = &app.toast else { return };
+    use unicode_width::UnicodeWidthStr;
+    let w = (msg.width() as u16 + 4).min(area.width);
+    let rect = Rect { x: area.x + area.width.saturating_sub(w + 1), y: area.y + 1, width: w, height: 3 };
+    f.render_widget(Clear, rect);
+    let ok = msg.starts_with('✓');
+    f.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            format!(" {msg}"),
+            Style::default().fg(if ok { Color::Green } else { RED }).add_modifier(Modifier::BOLD),
+        )))
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(RED_DIM))
+                .style(Style::default().bg(Color::Rgb(18, 10, 10))),
+        ),
+        rect,
+    );
 }
 
 /// Last part of `s` that fits in `w` columns (long input scrolls left).

@@ -2,6 +2,7 @@
 mod app;
 mod backend;
 mod chat;
+mod clipboard;
 mod stream;
 mod config;
 mod model;
@@ -19,7 +20,7 @@ use app::{App, Screen};
 use crossterm::{
     event::{
         self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
-        KeyModifiers, MouseEventKind, EnableBracketedPaste, DisableBracketedPaste,
+        KeyModifiers, MouseButton, MouseEventKind, EnableBracketedPaste, DisableBracketedPaste,
     },
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
@@ -163,6 +164,7 @@ fn cmd_update() -> io::Result<()> {
 
 fn run(term: &mut Term, app: &mut App) -> io::Result<()> {
     loop {
+        app.expire_toast(); // before drawing, so it disappears on time
         term.draw(|f| ui::draw(f, app))?;
 
         // Launch requested: drop the TUI, run the backend, then restore.
@@ -181,8 +183,14 @@ fn run(term: &mut Term, app: &mut App) -> io::Result<()> {
             app.drain_stream();
         }
 
-        // short poll while streaming so tokens render smoothly
-        let timeout = if app.streaming { 40 } else { 1000 };
+        // short poll while streaming (smooth tokens) or a toast is up (expiry)
+        let timeout = if app.streaming {
+            40
+        } else if app.toast.is_some() {
+            100
+        } else {
+            1000
+        };
         if event::poll(Duration::from_millis(timeout))? {
             match event::read()? {
                 Event::Key(k) => {
@@ -199,11 +207,45 @@ fn run(term: &mut Term, app: &mut App) -> io::Result<()> {
                     handle_key(app, k);
                 }
                 // mouse wheel scrolls the chat transcript
-                Event::Mouse(m) if app.screen == Screen::Chat && !app.chat_modal => {
+                Event::Mouse(m)
+                    if app.screen == Screen::Chat
+                        && !app.chat_modal
+                        && !app.help_open
+                        && !app.update_popup =>
+                {
                     let n = app.cfg.scroll_lines.max(1) as usize;
                     match m.kind {
                         MouseEventKind::ScrollUp => app.scroll_up(n),
                         MouseEventKind::ScrollDown => app.scroll_down(n),
+                        // click-drag selects (no Shift needed), release copies
+                        MouseEventKind::Down(MouseButton::Left) => {
+                            app.sel = app
+                                .cell_to_pos(m.column, m.row, false)
+                                .map(|p| app::Sel { anchor: p, head: p });
+                        }
+                        MouseEventKind::Drag(MouseButton::Left) => {
+                            if app.sel.is_some() {
+                                // dragging past the top/bottom edge scrolls
+                                let r = app.chat_rect.get();
+                                if m.row < r.y {
+                                    app.scroll_up(1);
+                                } else if m.row >= r.y + r.height {
+                                    app.scroll_down(1);
+                                }
+                                if let (Some(p), Some(sel)) =
+                                    (app.cell_to_pos(m.column, m.row, true), app.sel.as_mut())
+                                {
+                                    sel.head = p;
+                                }
+                            }
+                        }
+                        MouseEventKind::Up(MouseButton::Left) => match app.sel {
+                            Some(sel) if sel.anchor != sel.head => {
+                                let text = app.selected_text();
+                                app.copy_to_clipboard(&text);
+                            }
+                            _ => app.sel = None, // plain click clears
+                        },
                         _ => {}
                     }
                 }
@@ -317,6 +359,7 @@ fn handle_key(app: &mut App, k: KeyEvent) {
 
 fn handle_chat_key(app: &mut App, k: KeyEvent) {
     let code = k.code;
+    app.sel = None; // typing drops the highlight
     let shift = k.modifiers.contains(KeyModifiers::SHIFT);
     let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
     // settings modal captures keys first
