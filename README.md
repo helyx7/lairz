@@ -10,7 +10,7 @@
 </pre>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-0.9.0.0-ee2c2c">
+  <img alt="version" src="https://img.shields.io/badge/version-0.10.0.0-ee2c2c">
   <img alt="rust" src="https://img.shields.io/badge/rust-%E2%89%A51.88-ee2c2c?logo=rust&logoColor=white">
   <img alt="tui" src="https://img.shields.io/badge/TUI-ratatui-8c1818">
   <img alt="platform" src="https://img.shields.io/badge/linux-CachyOS%20%C2%B7%20Arch%20%C2%B7%20Fedora%20%C2%B7%20Debian%20%C2%B7%20NixOS-111111?logo=linux&logoColor=white">
@@ -57,6 +57,7 @@ Fast Rust TUI · red 3D logo · no backgrounds · chat, server control and live 
 - **Server control** — `x` start/stop, `R` restart (systemd `--user` units).
 - **Settings** — effort, context, threads, temperature, reasoning, color, wheel scroll speed, update check. Screen + in-chat popup.
 - **Stats** — GPU VRAM/util/temp (nvidia-smi), running servers, model presence + size.
+- **Profiles + setup** — up to 3 profiles, each with its own generated logo, gradient theme, art (20 built-in or your own text/image) and model list; first-run setup wizard.
 - **Popups** — keys (`F1`), settings (`/settings`), update available (on start), copy toast.
 - **Select = copy** — drag in the chat to select, release to copy (no `Shift`).
 - **Fast** — sizes read once from fs metadata; only GPU/server probes run live.
@@ -138,6 +139,7 @@ Type `/` and a **command popup** opens above the input (like opencode / Claude C
 | `/status` | model, port, server up/down, settings, version |
 | `/settings` (`/set`, `/config`) | settings popup |
 | `/effort [low\|medium\|high]` | reasoning effort (no arg: popup) |
+| `/profile [n\|name]` | profile manager, or switch profile |
 | `/keys` (`/shortcuts`) | keys popup |
 | `/skills` | (stub) |
 | `/exit` (`/quit`), `esc` | leave chat (back to menu) |
@@ -159,7 +161,7 @@ The logo and model name always open the transcript: scroll up (or `Home`) to see
 | menu | `↑↓` / `j k` | move |
 | | `⏎` / `1`–`9` | open chat |
 | | `x` / `R` | start-stop / restart server |
-| | `s` / `t` | settings / stats |
+| | `s` / `p` / `t` | settings / profiles / stats |
 | | `?` | keys popup |
 | | `U` | update popup (when an update exists) |
 | | `q` | quit |
@@ -178,13 +180,39 @@ The logo and model name always open the transcript: scroll up (or `Home`) to see
 | anywhere | `F1` | keys popup |
 | | `Ctrl-C` | quit |
 
+## Setup & profiles
+
+**First start** opens a setup wizard (run it again any time with `zoko setup`):
+
+1. **Name** — the word for your block logo (max 10: letters, digits, space `- _ . ! ? + &`), generated live in the same block style as ZOKO57.
+2. **Theme** — 13 gradient palettes (Blood, Ember, Gold, Sunset, Sakura, Synthwave, Violet, Ocean, Ice, Aurora, Matrix, Toxic, Mono) or a custom `#top → #bottom` gradient. The whole UI is tinted from it.
+3. **Art** — 20 built-in pieces (skull, ghost, cat, heart, star, moon, sun, rocket, sword, eye, crown, flame, diamond, bolt, mushroom, alien, robot, pine, key, coffee), none, or **import your own**: a text file or an image (`.png .jpg .gif .webp .bmp`), resized into the skull's box (9 rows) keeping its proportions.
+4. **Launch command** — the name you type to start it (a link in `~/.local/bin`, max 65 chars, letters/digits/`- _ .`; names of existing commands are refused).
+
+An install from before profiles keeps its look and becomes the **zoko57** profile automatically (no wizard).
+
+**Profiles** (max 3) — each has its own look, its **own model list** and its own chat settings. Open the manager with `p` in the menu, the *profiles* row, or `/profile` in chat:
+
+| key | action |
+|-----|--------|
+| `⏎` | switch to the profile |
+| `n` | new profile — wizard asks: copy the current model list or start from the examples, copy the current chat settings or use defaults |
+| `e` | edit its look (name, theme, art) |
+| `m` | edit its `models.toml` in `$VISUAL` / `$EDITOR` |
+| `c` | copy models and/or settings from another profile (change your mind later) |
+| `d` | delete (asks first; the last profile can't be deleted) |
+
+`/profile <n|name>` switches directly from chat.
+
 ## Configuration
 
 Everything lives in `~/.config/zoko57/` (`$XDG_CONFIG_HOME/zoko57`).
 
-**`config.toml`** — settings (edited from the UI): `effort`, `ctx`, `threads`, `temp`, `reasoning`, `color`, `scroll_lines`, `update_check`, `skip_version`, `last_model`.
+**`config.toml`** — global settings: `profile` (active), `alias`, `scroll_lines`, `update_check`, `skip_version` (+ a copy of the active profile's chat settings).
 
-**`models.toml`** — written with the built-in defaults on first run. Add or edit entries, no recompile:
+**`profiles/<name>/profile.toml`** — look (`name`, `title`, `theme`, `art`…) and `[settings]` (`effort`, `ctx`, `threads`, `temp`, `reasoning`, `color`, `last_model`).
+
+**`profiles/<name>/models.toml`** — that profile's models. Edit with `m` in the profile manager or by hand, no recompile. A file with a mistake is never overwritten:
 
 ```toml
 [[model]]
@@ -254,6 +282,12 @@ src/
   app.rs       state, screens, chat, scrolling, history
   ui.rs        ratatui rendering (logo, menu, settings, stats, chat, popups)
   update.rs    source checkout lookup + background update check
+  setup.rs     setup wizard / look editor, profile manager, launch-command alias
+  profile.rs   profiles: look, settings, models; migration from the old setup
+  theme.rs     gradient palettes; all UI tints derived from them
+  font.rs      4-row block font for generated logos
+  art.rs       art library (art.txt + skull) and text/image import
+  paths.rs     config/data folders
   clipboard.rs OSC 52 + wl-copy/xclip/xsel copy (no extra crates)
   stream.rs    streaming chat worker (OpenAI API)
   chat.rs      plain-terminal header (transformers path)

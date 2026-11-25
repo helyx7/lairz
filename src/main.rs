@@ -9,6 +9,9 @@ mod theme;
 mod config;
 mod font;
 mod model;
+mod paths;
+mod profile;
+mod setup;
 mod stats;
 mod ui;
 mod update;
@@ -63,9 +66,11 @@ fn main() -> io::Result<()> {
             }
             "-h" | "--help" | "help" => {
                 println!("zoko {}  —  local AI model manager", version());
-                println!("usage: zoko [update|version|help]   (no args: launch the TUI)");
+                println!("usage: zoko [setup|update|version|help]   (no args: launch the TUI)");
+                println!("  setup    run the setup wizard again (name, theme, art, launch command)");
                 return Ok(());
             }
+            "setup" => {}
             _ => {}
         }
     }
@@ -83,8 +88,18 @@ fn main() -> io::Result<()> {
         default_hook(info);
     }));
 
+    let first_start = !config::Config::path().exists();
     let mut term = setup()?;
     let mut app = App::new();
+    // setup wizard: on a brand-new install, or `zoko setup`
+    let want_setup = args.get(1).map(|a| a == "setup").unwrap_or(false);
+    if want_setup || (first_start && !app.cfg.setup_done) {
+        setup::open(&mut app, setup::Mode::FirstRun);
+    } else if !app.cfg.setup_done {
+        // existing install from before setup existed: keep it as it is
+        app.cfg.setup_done = true;
+        app.cfg.save();
+    }
     let res = run(&mut term, &mut app);
     teardown(&mut term)?;
     res?;
@@ -170,6 +185,11 @@ fn run(term: &mut Term, app: &mut App) -> io::Result<()> {
         app.expire_toast(); // before drawing, so it disappears on time
         term.draw(|f| ui::draw(f, app))?;
 
+        // Edit a file (models.toml) in $EDITOR with the TUI suspended.
+        if let Some(path) = app.edit_file.take() {
+            edit_in_editor(term, app, &path)?;
+            continue;
+        }
         // Launch requested: drop the TUI, run the backend, then restore.
         if let Some(idx) = app.launch.take() {
             run_backend(term, app, idx)?;
@@ -193,7 +213,7 @@ fn run(term: &mut Term, app: &mut App) -> io::Result<()> {
             40
         } else if app.toast.is_some() {
             100
-        } else if app.screen == Screen::Chat {
+        } else if matches!(app.screen, Screen::Chat | Screen::Wizard) {
             (app::BLINK_MS as u64) / 2 // cursor blink
         } else {
             1000
@@ -308,6 +328,15 @@ fn handle_key(app: &mut App, k: KeyEvent) {
         app.help_open = true;
         return;
     }
+    // wizard and profile manager have their own keys (typing, q = back)
+    if app.screen == Screen::Wizard {
+        setup::handle_key(app, k);
+        return;
+    }
+    if app.screen == Screen::Profiles {
+        setup::handle_profiles_key(app, k);
+        return;
+    }
     // Chat has its own key handling (typing), so branch before the global 'q'.
     if app.screen == Screen::Chat {
         handle_chat_key(app, k);
@@ -331,6 +360,7 @@ fn handle_key(app: &mut App, k: KeyEvent) {
                 app.refresh_stats();
                 app.screen = Screen::Stats;
             }
+            KeyCode::Char('p') => app.open_profiles(),
             KeyCode::Char('x') => {
                 let running = app.running.get(app.menu_idx).copied().unwrap_or(false);
                 app.server_action(if running { "stop" } else { "start" });
@@ -360,7 +390,7 @@ fn handle_key(app: &mut App, k: KeyEvent) {
             KeyCode::Esc => app.screen = Screen::Menu,
             _ => {}
         },
-        Screen::Chat => {}
+        Screen::Chat | Screen::Wizard | Screen::Profiles => {}
     }
 }
 
@@ -483,6 +513,40 @@ fn handle_chat_key(app: &mut App, k: KeyEvent) {
         }
         _ => {}
     }
+}
+
+/// Suspend the TUI, open `path` in $VISUAL / $EDITOR (or nano / vi), then
+/// come back, say whether the file still parses and reload the profile.
+fn edit_in_editor(term: &mut Term, app: &mut App, path: &std::path::Path) -> io::Result<()> {
+    if !path.exists() {
+        crate::model::write_defaults(path);
+    }
+    let editor = std::env::var("VISUAL")
+        .or_else(|_| std::env::var("EDITOR"))
+        .ok()
+        .filter(|e| !e.trim().is_empty())
+        .unwrap_or_else(|| if std::process::Command::new("nano").arg("--version").output().is_ok() { "nano".into() } else { "vi".into() });
+    teardown(term)?;
+    let mut parts = editor.split_whitespace();
+    let prog = parts.next().unwrap_or("vi").to_string();
+    let status = std::process::Command::new(&prog).args(parts).arg(path).status();
+    *term = setup()?;
+    term.clear()?;
+    match status {
+        Err(e) => app.toast(format!("✗ cannot start {prog}: {e}")),
+        Ok(_) => match crate::model::check(path) {
+            Ok(n) => app.toast(format!("✓ models.toml ok ({n} models)")),
+            Err(e) => app.toast(format!("✗ models.toml: {}", e.lines().next().unwrap_or(""))),
+        },
+    }
+    // reload if it was the active profile's list
+    if path == crate::profile::models_path(&app.cfg.profile) {
+        let back = app.screen;
+        app.load_profile();
+        app.screen = back;
+    }
+    app.refresh_profiles();
+    Ok(())
 }
 
 /// Leave the alternate screen, run the chat backend with inherited stdio,

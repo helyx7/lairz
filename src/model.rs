@@ -75,9 +75,9 @@ struct ModelFile {
     model: Vec<Entry>,
 }
 
-fn models_path() -> PathBuf {
-    let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
-    base.join("zoko57").join("models.toml")
+/// The pre-profiles models file (`~/.config/zoko57/models.toml`).
+pub fn legacy_path() -> PathBuf {
+    crate::paths::config_dir().join("models.toml")
 }
 
 fn entry_to_model(e: Entry) -> Model {
@@ -95,29 +95,37 @@ fn entry_to_model(e: Entry) -> Model {
     }
 }
 
-/// Load models from `models.toml`; if absent, write the built-in defaults there
-/// (so they can be edited) and use them.
-pub fn registry() -> Vec<Model> {
-    let p = models_path();
-    if let Ok(s) = std::fs::read_to_string(&p) {
-        if let Ok(f) = toml::from_str::<ModelFile>(&s) {
-            if !f.model.is_empty() {
-                return f.model.into_iter().map(entry_to_model).collect();
-            }
+/// Load models from a `models.toml`. A missing file is created with the
+/// built-in defaults (so it can be edited). A file that exists but does not
+/// parse is NEVER overwritten: the defaults are used for this run only.
+pub fn registry_at(p: &std::path::Path) -> Vec<Model> {
+    match std::fs::read_to_string(p) {
+        Ok(s) => match toml::from_str::<ModelFile>(&s) {
+            Ok(f) => f.model.into_iter().map(entry_to_model).collect(),
+            Err(_) => defaults().into_iter().map(entry_to_model).collect(),
+        },
+        Err(_) => {
+            write_defaults(p);
+            defaults().into_iter().map(entry_to_model).collect()
         }
     }
-    let defaults = defaults();
-    // best-effort: persist a template the user can customize
+}
+
+/// Write the built-in example models to `p` (creating folders).
+pub fn write_defaults(p: &std::path::Path) {
     if let Some(dir) = p.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let file = ModelFile {
-        model: defaults.iter().cloned().collect(),
-    };
+    let file = ModelFile { model: defaults() };
     if let Ok(s) = toml::to_string_pretty(&file) {
-        let _ = std::fs::write(&p, s);
+        let _ = std::fs::write(p, s);
     }
-    defaults.into_iter().map(entry_to_model).collect()
+}
+
+/// Does this models file parse? (for a status message after editing)
+pub fn check(p: &std::path::Path) -> Result<usize, String> {
+    let s = std::fs::read_to_string(p).map_err(|e| e.to_string())?;
+    toml::from_str::<ModelFile>(&s).map(|f| f.model.len()).map_err(|e| e.message().to_string())
 }
 
 fn defaults() -> Vec<Entry> {

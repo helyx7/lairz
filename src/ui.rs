@@ -6,14 +6,33 @@ use ratatui::widgets::{
 };
 
 // neutral text colors; everything tinted comes from the active theme (theme.rs)
-const FG: Color = Color::Rgb(214, 214, 214);
-const WHITE: Color = Color::Rgb(250, 250, 250);
-const DIM: Color = Color::DarkGray;
+pub(crate) const FG: Color = Color::Rgb(214, 214, 214);
+pub(crate) const WHITE: Color = Color::Rgb(250, 250, 250);
+pub(crate) const DIM: Color = Color::DarkGray;
 
 
 
 pub fn draw(f: &mut Frame, app: &App) {
     let area = f.area();
+    crate::theme::set(app.look.theme); // screens below may preview other themes
+    match app.screen {
+        Screen::Wizard | Screen::Profiles => {
+            if app.screen == Screen::Wizard {
+                crate::setup::draw(f, app);
+            } else {
+                crate::setup::draw_profiles(f, app);
+            }
+            if app.help_open {
+                draw_keys_modal(f, area, app);
+            }
+            if app.update_popup {
+                draw_update_modal(f, area, app);
+            }
+            draw_toast(f, area, app);
+            return;
+        }
+        _ => {}
+    }
     if app.screen == Screen::Chat {
         draw_chat(f, area, app);
         if app.chat_modal {
@@ -44,7 +63,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         Screen::Menu => draw_menu(f, chunks[2], app),
         Screen::Settings => draw_settings(f, chunks[2], app),
         Screen::Stats => draw_stats(f, chunks[2], app),
-        Screen::Chat => {}
+        _ => {}
     }
     draw_help(f, chunks[3], app);
     if app.help_open {
@@ -98,14 +117,14 @@ fn draw_subtitle(f: &mut Frame, area: Rect, app: &App) {
 }
 
 /// Left accent bar for the selected row (no background highlight).
-fn marker(sel: bool) -> Span<'static> {
+pub(crate) fn marker(sel: bool) -> Span<'static> {
     if sel {
         Span::styled("  ▌ ", Style::default().fg(th().accent).add_modifier(Modifier::BOLD))
     } else {
         Span::styled("    ", Style::default())
     }
 }
-fn row_style(sel: bool) -> Style {
+pub(crate) fn row_style(sel: bool) -> Style {
     if sel {
         Style::default().fg(WHITE).add_modifier(Modifier::BOLD)
     } else {
@@ -146,8 +165,8 @@ fn draw_menu(f: &mut Frame, area: Rect, app: &App) {
     lines.push(Line::from(""));
     lines.push(rule());
     lines.push(Line::from(""));
-    let actions = ["settings", "stats", "quit"];
-    let icons = ["✦", "▣", "⏻"];
+    let actions = ["settings", "profiles", "stats", "quit"];
+    let icons = ["✦", "◈", "▣", "⏻"];
     let base = app.models.len();
     for (j, a) in actions.iter().enumerate() {
         let sel = app.menu_idx == base + j;
@@ -252,15 +271,15 @@ fn draw_stats(f: &mut Frame, area: Rect, app: &App) {
 
 fn draw_help(f: &mut Frame, area: Rect, app: &App) {
     let txt = match app.screen {
-        Screen::Menu => "  ↑↓ move   ⏎ chat   x start/stop   R restart   s settings   t stats   ? keys   q quit",
+        Screen::Menu => "  ↑↓ move   ⏎ chat   x start/stop   R restart   s settings   p profiles   t stats   ? keys   q quit",
         Screen::Settings => "  ↑↓ field   ◂▸ change   esc back   q quit",
         Screen::Stats => "  r refresh   esc back   q quit",
-        Screen::Chat => "",
+        _ => "",
     };
     // narrow terminal: drop the verbose labels so the whole line fits
     let status_w = if app.status.is_empty() { 0 } else { app.status.chars().count() + 4 };
     let txt = if app.screen == Screen::Menu && (area.width as usize) < txt.chars().count() + status_w + 2 {
-        "  ↑↓ ⏎ chat  x srv  R  s set  t stats  ? keys  q quit"
+        "  ↑↓ ⏎ chat  x srv  R  s set  p prof  t stats  ? keys  q quit"
     } else {
         txt
     };
@@ -281,7 +300,7 @@ fn draw_help(f: &mut Frame, area: Rect, app: &App) {
     );
 }
 
-fn centered_rect(w: u16, h: u16, area: Rect) -> Rect {
+pub(crate) fn centered_rect(w: u16, h: u16, area: Rect) -> Rect {
     let x = area.x + area.width.saturating_sub(w) / 2;
     let y = area.y + area.height.saturating_sub(h) / 2;
     Rect {
@@ -381,7 +400,7 @@ fn draw_keys_modal(f: &mut Frame, area: Rect, app: &App) {
                 ("↑↓ / j k", "move"),
                 ("⏎ / 1-9", "open chat"),
                 ("x / R", "start-stop / restart server"),
-                ("s / t", "settings / stats"),
+                ("s / p / t", "settings / profiles / stats"),
                 ("q", "quit"),
             ],
         ),
@@ -495,7 +514,7 @@ pub fn wrap(s: &str, w: usize) -> Vec<String> {
 
 /// Title text as spans: accent color, then the last `title_white` chars in
 /// white ("Z0K057" → "Z0K0" + "57", like the original header).
-fn title_spans(look: &crate::app::Look, lead: &str) -> Vec<Span<'static>> {
+pub(crate) fn title_spans(look: &crate::app::Look, lead: &str) -> Vec<Span<'static>> {
     let title = &look.title;
     let split = title.chars().count().saturating_sub(look.title_white);
     let (a, b): (String, String) = (title.chars().take(split).collect(), title.chars().skip(split).collect());
@@ -507,7 +526,7 @@ fn title_spans(look: &crate::app::Look, lead: &str) -> Vec<Span<'static>> {
 
 /// Chat welcome block: ZOKO57 block logo (left) + skull (right), skull
 /// vertically centered on the word, model name tucked under the word.
-fn welcome_lines(look: &crate::app::Look, label: &str) -> Vec<Line<'static>> {
+pub(crate) fn welcome_lines(look: &crate::app::Look, label: &str) -> Vec<Line<'static>> {
     let logo = &look.logo;
     let mut lines: Vec<Line<'static>> = Vec::new();
     lines.push(Line::from(""));
@@ -883,7 +902,7 @@ fn bar(frac: f64, width: usize) -> Span<'static> {
     Span::styled(s, Style::default().fg(col))
 }
 
-fn title(t: &str) -> Line<'static> {
+pub(crate) fn title(t: &str) -> Line<'static> {
     Line::from(vec![
         Span::styled("  ", Style::default()),
         Span::styled(
@@ -907,7 +926,7 @@ fn rule() -> Line<'static> {
 fn dim_line(t: &str) -> Line<'static> {
     Line::from(Span::styled(t.to_string(), Style::default().fg(DIM)))
 }
-fn pad(area: Rect) -> Rect {
+pub(crate) fn pad(area: Rect) -> Rect {
     Rect {
         x: area.x + 1,
         y: area.y,
