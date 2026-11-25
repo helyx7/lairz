@@ -29,6 +29,7 @@ pub fn draw(f: &mut Frame, app: &App) {
                 draw_update_modal(f, area, app);
             }
             draw_mem_modal(f, area, app);
+            draw_forget_modal(f, area, app);
             draw_toast(f, area, app);
             return;
         }
@@ -47,13 +48,15 @@ pub fn draw(f: &mut Frame, app: &App) {
             draw_update_modal(f, area, app);
         }
         draw_mem_modal(f, area, app);
+        draw_forget_modal(f, area, app);
         draw_toast(f, area, app);
         return;
     }
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(menu_logo_height(app)), // logo + shadow, art beside
+            // short screens: the big logo only on the menu, so stats/settings fit
+            Constraint::Length(if area.height < 32 && app.screen != Screen::Menu { 0 } else { menu_logo_height(app) }),
             Constraint::Length(2),                      // subtitle + rule
             Constraint::Min(0),
             Constraint::Length(2),
@@ -76,6 +79,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         draw_update_modal(f, area, app);
     }
     draw_mem_modal(f, area, app);
+    draw_forget_modal(f, area, app);
     draw_toast(f, area, app);
 }
 
@@ -444,6 +448,9 @@ fn draw_usage(f: &mut Frame, area: Rect, app: &App) {
 
     // ---- right: selected day + month by model ----
     let mut right: Vec<Line> = vec![Line::from("")];
+    // model names shrink so the numbers always fit the column
+    let rw = cols[1].width as usize;
+    let nw = rw.saturating_sub(20).clamp(10, 28);
     let d = app.usage_day;
     let day_entries = on_day(&app.usage_cache, d, filter);
     let (dp, dc) = day_entries.iter().fold((0, 0), |a, e| (a.0 + e.prompt, a.1 + e.completion));
@@ -454,14 +461,23 @@ fn draw_usage(f: &mut Frame, area: Rect, app: &App) {
     ]));
     right.push(Line::from(vec![
         Span::styled(short(dp + dc), Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
-        Span::styled(format!(" tokens  ·  {} answers  ·  prompt {}  ·  completion {}", day_entries.len(), short(dp), short(dc)), Style::default().fg(DIM)),
+        Span::styled(
+            if rw >= 62 {
+                format!(" tokens  ·  {} answers  ·  prompt {}  ·  completion {}", day_entries.len(), short(dp), short(dc))
+            } else if rw < 46 {
+                format!(" tokens  ·  {} ans", day_entries.len())
+            } else {
+                format!(" tokens  ·  {} ans  ·  ↑{} ↓{}", day_entries.len(), short(dp), short(dc))
+            },
+            Style::default().fg(DIM),
+        ),
     ]));
     let mut day_models = by_model(&day_entries.iter().map(|e| (*e).clone()).collect::<Vec<_>>());
     day_models.truncate(4);
     for (m, n, p, c, _) in &day_models {
-        let name: String = m.chars().take(28).collect();
+        let name: String = m.chars().take(nw).collect();
         right.push(Line::from(vec![
-            Span::styled(format!("  {name:<28}"), Style::default().fg(FG)),
+            Span::styled(format!("  {name:<nw$}"), Style::default().fg(FG)),
             Span::styled(format!(" {:>7}  {n} ans", short(p + c)), Style::default().fg(DIM)),
         ]));
     }
@@ -475,15 +491,29 @@ fn draw_usage(f: &mut Frame, area: Rect, app: &App) {
     }
     for (i, (m, n, p, c, est)) in rows.iter().enumerate() {
         let on = app.usage_model == i + 1;
-        let name: String = m.chars().take(28).collect();
+        let name: String = m.chars().take(nw).collect();
         right.push(Line::from(vec![
             Span::styled(if on { "▌ " } else { "  " }, Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
-            Span::styled(format!("{name:<28}"), row_style(on)),
+            Span::styled(format!("{name:<nw$}"), row_style(on)),
             Span::styled(format!(" {:>7}  {n} ans{}", short(p + c), if *est { " ≈" } else { "" }), Style::default().fg(if on { FG } else { DIM })),
         ]));
+        // speed + context of that model this month (when the server told us)
+        let (tps, used, ctx) = usage::speed_ctx(&app.usage_cache, m);
+        if tps > 0.0 || used > 0 {
+            let mut t = String::from("    ");
+            if tps > 0.0 {
+                t.push_str(&format!("{tps:.1} t/s avg"));
+            }
+            if used > 0 {
+                let of = if ctx > 0 { format!(" / {}", short(ctx)) } else { String::new() };
+                t.push_str(&format!("{}ctx up to {}{of}", if tps > 0.0 { "  ·  " } else { "" }, short(used)));
+            }
+            right.push(Line::from(Span::styled(t, Style::default().fg(DIM))));
+        }
     }
     right.push(Line::from(""));
     right.push(dim_line(&format!("history: {}", crate::app::tilde(&usage::dir()))));
+    let right_rows = right.len() as u16;
     f.render_widget(Paragraph::new(right), cols[1]);
 
     // ---- bottom-right: the year's total, medium size ----
@@ -492,7 +522,9 @@ fn draw_usage(f: &mut Frame, area: Rect, app: &App) {
     let w = med.iter().map(|r| r.chars().count()).max().unwrap_or(0) as u16;
     let label = format!("{year} total");
     let bw = w.max(label.len() as u16) + 2;
-    if area.width > bw + 50 && area.height > 14 {
+    // only where it doesn't cover the by-model list (it sits bottom-right)
+    let free_below = (area.y + area.height).saturating_sub(cols[1].y + right_rows);
+    if area.width > bw + 50 && area.height > 14 && free_below >= 3 {
         let rect = Rect { x: area.x + area.width - bw, y: area.y + area.height - 3, width: bw, height: 3 };
         let mut lines: Vec<Line> = vec![Line::from(Span::styled(format!("{label:>width$}", width = bw as usize - 1), Style::default().fg(DIM)))];
         for (i, r) in med.into_iter().enumerate() {
@@ -678,6 +710,7 @@ fn draw_picker(f: &mut Frame, area: Rect, app: &App) {
         PickKind::Effort => " EFFORT ",
         PickKind::Profile => " PROFILE ",
         PickKind::Export => " EXPORT ",
+        PickKind::Skill => " SKILLS ",
     };
     match p.kind {
         PickKind::Model => {
@@ -727,6 +760,28 @@ fn draw_picker(f: &mut Frame, area: Rect, app: &App) {
             ]));
             lines.push(Line::from(""));
             lines.push(Line::from(Span::styled("   ↑↓ pick · ⏎ switch · esc close", Style::default().fg(DIM))));
+        }
+        PickKind::Skill => {
+            // scrolling window: about 12 rows around the selection
+            let n = app.skill_list.len() + 1;
+            let rows = 12usize.min(area.height.saturating_sub(8) as usize).max(3);
+            let first = p.idx.saturating_sub(rows / 2).min(n.saturating_sub(rows));
+            for i in first..(first + rows).min(n) {
+                let on = i == p.idx;
+                let (name, desc, cur) = match i.checked_sub(1).and_then(|j| app.skill_list.get(j)) {
+                    Some(s) => (s.name.clone(), s.desc.clone(), app.active_skill.as_ref().is_some_and(|a| a.name == s.name)),
+                    None => ("none".to_string(), "no skill (normal chat)".to_string(), app.active_skill.is_none()),
+                };
+                let d: String = desc.chars().take(32).collect();
+                lines.push(Line::from(vec![
+                    Span::styled(sel_row(on), Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
+                    Span::styled(if cur { "✦ " } else { "  " }, Style::default().fg(th().accent)),
+                    Span::styled(format!("{:<22}", name.chars().take(21).collect::<String>()), row_style(on)),
+                    Span::styled(d, Style::default().fg(DIM)),
+                ]));
+            }
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(format!("   {} skills · ↑↓ pick · ⏎ use · esc close", n - 1), Style::default().fg(DIM))));
         }
         PickKind::Export => {
             lines.push(Line::from(Span::styled("   Save the chat as Markdown to:", Style::default().fg(FG))));
@@ -780,6 +835,42 @@ fn draw_update_modal(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(Clear, rect);
     let block = Block::default()
         .title(Span::styled(" UPDATE AVAILABLE ", Style::default().fg(th().accent).add_modifier(Modifier::BOLD)))
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(th().dim))
+        .style(Style::default().bg(th().panel));
+    f.render_widget(Paragraph::new(lines).block(block), rect);
+}
+
+/// "Forget these memories?" popup (asked by the model or /forget).
+fn draw_forget_modal(f: &mut Frame, area: Rect, app: &App) {
+    let Some(hits) = &app.forget_ask else { return };
+    blur(f, area);
+    let max = area.width.saturating_sub(16).max(30) as usize;
+    let mut lines = vec![Line::from("")];
+    for (p, fact) in hits.iter().take(8) {
+        let place = if *p == crate::memory::global_path() { "global" } else { "profile" };
+        let t: String = fact.chars().take(max).collect();
+        lines.push(Line::from(vec![
+            Span::styled(format!("   {place:<8}"), Style::default().fg(DIM)),
+            Span::styled(t, Style::default().fg(WHITE)),
+        ]));
+    }
+    if hits.len() > 8 {
+        lines.push(Line::from(Span::styled(format!("   … and {} more", hits.len() - 8), Style::default().fg(DIM))));
+    }
+    lines.push(Line::from(""));
+    for (k, what) in [("y ⏎", "forget"), ("esc", "keep")] {
+        lines.push(Line::from(vec![
+            Span::styled(format!("   {:<6}", k), Style::default().fg(WHITE).add_modifier(Modifier::BOLD)),
+            Span::styled(what, Style::default().fg(FG)),
+        ]));
+    }
+    lines.push(Line::from(""));
+    let w = (lines.iter().map(|l| l.width() as u16).max().unwrap_or(40) + 6).clamp(44, area.width.saturating_sub(4).max(44));
+    let rect = centered_rect(w, lines.len() as u16 + 2, area);
+    f.render_widget(Clear, rect);
+    let block = Block::default()
+        .title(Span::styled(" FORGET? ", Style::default().fg(th().accent).add_modifier(Modifier::BOLD)))
         .borders(Borders::ALL)
         .border_style(Style::default().fg(th().dim))
         .style(Style::default().bg(th().panel));
@@ -1170,21 +1261,33 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
         crate::app::ChatMode::Plan => Span::styled("  ⏸ plan mode ", Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
         crate::app::ChatMode::Build => Span::styled("  ▶ build ", Style::default().fg(DIM)),
     };
-    let mut info = Line::from(vec![
-        mode,
-        Span::styled(" · ", Style::default().fg(DIM)),
-        Span::styled(m.label.clone(), Style::default().fg(FG)),
-        Span::styled(format!("  ·  {}", m.backend.tag()), Style::default().fg(DIM)),
-        Span::styled("  ·  effort ", Style::default().fg(DIM)),
-        Span::styled(app.cfg.effort.clone(), Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
-    ]);
+    // info parts, most important first; on a narrow screen the tail is
+    // dropped (and the label shortened) so nothing overlaps the hints
+    let sep = || Span::styled("  ·  ", Style::default().fg(DIM));
+    // (drop order: highest number goes first, display order kept)
+    let mut parts: Vec<(u8, Vec<Span>)> = vec![
+        (0, vec![mode, Span::styled(" · ", Style::default().fg(DIM)), Span::styled(m.label.clone(), Style::default().fg(FG))]),
+        (5, vec![sep(), Span::styled(m.backend.tag(), Style::default().fg(DIM))]),
+        (4, vec![
+            sep(),
+            Span::styled("effort ", Style::default().fg(DIM)),
+            Span::styled(app.cfg.effort.clone(), Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
+        ]),
+    ];
     if let Some(t) = app.last_tps {
-        info.spans.push(Span::styled(format!("  ·  {t:.1} t/s"), Style::default().fg(DIM)));
+        parts.push((2, vec![sep(), Span::styled(format!("{t:.1} t/s"), Style::default().fg(DIM))]));
+    }
+    if let Some(u) = app.last_ctx {
+        let of = app.ctx_size.map(|n| format!("/{}", crate::usage::short(n))).unwrap_or_default();
+        let full = app.ctx_size.is_some_and(|n| u * 10 >= n * 8); // 80 % full: warn
+        parts.push((3, vec![sep(), Span::styled(format!("ctx {}{of}", crate::usage::short(u)), Style::default().fg(if full { th().accent } else { DIM }))]));
     }
     if app.pending_image.is_some() {
-        info.spans.push(Span::styled("  ·  📎 picture", Style::default().fg(th().accent)));
+        parts.push((1, vec![sep(), Span::styled("📎 picture", Style::default().fg(th().accent))]));
     }
-    f.render_widget(Paragraph::new(info), chunks[3]);
+    if let Some(s) = &app.active_skill {
+        parts.push((1, vec![sep(), Span::styled(format!("✦ {}", s.name), Style::default().fg(th().accent))]));
+    }
     let hint = if app.streaming && app.esc_armed() {
         Line::from(vec![
             Span::styled("esc", Style::default().fg(WHITE).add_modifier(Modifier::BOLD)),
@@ -1200,7 +1303,7 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
             Span::styled("esc", Style::default().fg(WHITE).add_modifier(Modifier::BOLD)),
             Span::styled(" again for the menu  ", Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
         ])
-    } else {
+    } else if chunks[3].width >= 100 {
         Line::from(vec![
             Span::styled("/", Style::default().fg(FG)),
             Span::styled(" commands  ·  ", Style::default().fg(DIM)),
@@ -1209,9 +1312,43 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
             Span::styled("esc esc", Style::default().fg(FG)),
             Span::styled(" menu  ", Style::default().fg(DIM)),
         ])
+    } else {
+        Line::from(vec![Span::styled("/", Style::default().fg(FG)), Span::styled(" commands  ", Style::default().fg(DIM))])
     };
-    f.render_widget(Paragraph::new(hint.right_aligned()), chunks[3]);
+    let (info, show_hint) = fit_info(parts, chunks[3].width as usize, hint.width());
+    f.render_widget(Paragraph::new(info), chunks[3]);
+    if show_hint {
+        f.render_widget(Paragraph::new(hint.right_aligned()), chunks[3]);
+    }
     draw_palette(f, chunks[2], app);
+}
+
+/// Join info parts into one line that leaves room for the hints: drop
+/// parts from the end, then shorten the first one; if even that is too
+/// wide, hide the hints instead. Returns the line and whether hints fit.
+pub(crate) fn fit_info(mut parts: Vec<(u8, Vec<Span<'static>>)>, width: usize, hint: usize) -> (Line<'static>, bool) {
+    let w = |p: &[(u8, Vec<Span>)]| p.iter().flat_map(|x| &x.1).map(|s| s.width()).sum::<usize>();
+    let room = width.saturating_sub(hint + 1);
+    while parts.len() > 1 && w(&parts) > room {
+        // drop the least important part (highest number), keep the order
+        let worst = parts.iter().enumerate().max_by_key(|(_, p)| p.0).map(|(i, _)| i).unwrap_or(0);
+        if parts[worst].0 == 0 {
+            break;
+        }
+        parts.remove(worst);
+    }
+    let show_hint = w(&parts) <= room || room >= 24;
+    let limit = if show_hint { room } else { width };
+    if w(&parts) > limit {
+        // shorten the label (last span of the first part)
+        let over = w(&parts) - limit + 1;
+        if let Some(last) = parts[0].1.last_mut() {
+            let keep = last.content.chars().count().saturating_sub(over);
+            let t: String = last.content.chars().take(keep).collect();
+            *last = Span::styled(format!("{t}…"), last.style);
+        }
+    }
+    (Line::from(parts.into_iter().flat_map(|p| p.1).collect::<Vec<_>>()), show_hint)
 }
 
 /// Command popup just above the input box while typing "/…".
@@ -1334,21 +1471,85 @@ pub fn tail_fit(s: &str, w: usize) -> String {
     out.into_iter().rev().collect()
 }
 
-/// Rotating, bouncing X (loading animation): frame-based, themed colors.
-pub(crate) fn spinner(app: &App) -> Vec<Span<'static>> {
-    const TRACK: usize = 5;
-    let frame = (app.anim_epoch.elapsed().as_millis() / 110) as usize;
-    // bounce 0..TRACK-1..0 while turning × ↔ + (a 45° turn per frame)
-    let period = 2 * (TRACK - 1);
-    let p = frame % period;
-    let pos = if p < TRACK { p } else { period - p };
-    let glyph = ["✕", "✚"][frame % 2];
-    let col = th().grad(frame % 8, 8);
-    vec![
-        Span::raw(" ".repeat(pos)),
-        Span::styled(glyph, Style::default().fg(col).add_modifier(Modifier::BOLD)),
-        Span::raw(" ".repeat(TRACK - 1 - pos)),
-    ]
+/// Rows of the thinking/working animation.
+pub(crate) const PYR_ROWS: usize = 3;
+/// Width of the animation in terminal cells (2 braille dots per cell).
+const PYR_COLS: usize = 6;
+
+/// A wireframe square pyramid turning on three axes at once, drawn with
+/// braille dots (2×4 per cell). `t` is seconds. Returns PYR_ROWS strings.
+pub(crate) fn pyramid_frame(t: f64) -> Vec<String> {
+    let (w, h) = (PYR_COLS * 2, PYR_ROWS * 4);
+    // apex + square base, centered on the origin
+    let v: [[f64; 3]; 5] = [[0.0, 1.0, 0.0], [-1.0, -0.6, -1.0], [1.0, -0.6, -1.0], [1.0, -0.6, 1.0], [-1.0, -0.6, 1.0]];
+    let edges = [(0, 1), (0, 2), (0, 3), (0, 4), (1, 2), (2, 3), (3, 4), (4, 1)];
+    let (ax, ay, az) = (t * 2.3, t * 3.1, t * 1.7);
+    let rot = |p: [f64; 3]| {
+        let (x, y, z) = (p[0], p[1], p[2]);
+        let (y, z) = (y * ax.cos() - z * ax.sin(), y * ax.sin() + z * ax.cos());
+        let (x, z) = (x * ay.cos() + z * ay.sin(), -x * ay.sin() + z * ay.cos());
+        let (x, y) = (x * az.cos() - y * az.sin(), x * az.sin() + y * az.cos());
+        let _ = z;
+        // fit the ~1.7-wide shape into the dot grid
+        let sx = (w as f64 - 1.0) / 2.0;
+        let sy = (h as f64 - 1.0) / 2.0;
+        (sx + x * sx / 1.45, sy - y * sy / 1.45)
+    };
+    let pts: Vec<(f64, f64)> = v.iter().map(|p| rot(*p)).collect();
+    let mut grid = vec![vec![false; w]; h];
+    for (a, b) in edges {
+        let (x0, y0) = pts[a];
+        let (x1, y1) = pts[b];
+        let steps = ((x1 - x0).abs().max((y1 - y0).abs()).ceil() as usize).max(1) * 2;
+        for k in 0..=steps {
+            let f = k as f64 / steps as f64;
+            let (x, y) = ((x0 + (x1 - x0) * f).round(), (y0 + (y1 - y0) * f).round());
+            if x >= 0.0 && y >= 0.0 && (x as usize) < w && (y as usize) < h {
+                grid[y as usize][x as usize] = true;
+            }
+        }
+    }
+    // braille: dot bits by (column, row) inside a 2×4 cell
+    const BITS: [[u32; 4]; 2] = [[0x01, 0x02, 0x04, 0x40], [0x08, 0x10, 0x20, 0x80]];
+    (0..PYR_ROWS)
+        .map(|r| {
+            (0..PYR_COLS)
+                .map(|c| {
+                    let mut b = 0;
+                    for (dx, col) in BITS.iter().enumerate() {
+                        for (dy, bit) in col.iter().enumerate() {
+                            if grid[r * 4 + dy][c * 2 + dx] {
+                                b |= bit;
+                            }
+                        }
+                    }
+                    char::from_u32(0x2800 + b).unwrap_or(' ')
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// The turning pyramid as PYR_ROWS rows of spans (theme gradient, top to bottom).
+pub(crate) fn spinner_rows(app: &App) -> Vec<Vec<Span<'static>>> {
+    let t = app.anim_epoch.elapsed().as_secs_f64();
+    pyramid_frame(t)
+        .into_iter()
+        .enumerate()
+        .map(|(i, row)| vec![Span::styled(format!("{row} "), Style::default().fg(th().grad(i + 2, PYR_ROWS + 3)).add_modifier(Modifier::BOLD))])
+        .collect()
+}
+
+/// Put `right` rows next to the `left` animation rows (padding whichever is shorter).
+fn beside(left: Vec<Vec<Span<'static>>>, right: Vec<Vec<Span<'static>>>) -> Vec<Line<'static>> {
+    let n = left.len().max(right.len());
+    (0..n)
+        .map(|i| {
+            let mut row = left.get(i).cloned().unwrap_or_else(|| vec![Span::raw(" ".repeat(PYR_COLS + 1))]);
+            row.extend(right.get(i).cloned().unwrap_or_default());
+            Line::from(row)
+        })
+        .collect()
 }
 
 fn secs(ms: u128) -> String {
@@ -1367,13 +1568,11 @@ fn assistant_lines(app: &App, msg: &crate::app::Msg, live: bool, w: usize) -> Ve
     let gutter = || Span::styled("  │ ", Style::default().fg(th().rule));
     let thinking_now = live && msg.text.is_empty() && !msg.thinking.is_empty();
     if thinking_now {
-        // spinner + live preview of the last few thinking lines
-        let mut head = spinner(app);
-        head.push(Span::styled(
-            format!(" thinking · {}", secs(msg.started.elapsed().as_millis())),
+        // turning pyramid on the left; "thinking" + live preview beside it
+        let mut body: Vec<Vec<Span<'static>>> = vec![vec![Span::styled(
+            format!("thinking · {}", secs(msg.started.elapsed().as_millis())),
             Style::default().fg(th().accent).add_modifier(Modifier::BOLD),
-        ));
-        out.push(Line::from(head));
+        )]];
         let rows = match app.cfg.think_preview.as_str() {
             "off" => 0,
             "medium" => 5,
@@ -1383,16 +1582,17 @@ fn assistant_lines(app: &App, msg: &crate::app::Msg, live: bool, w: usize) -> Ve
             // only the tail matters: wrap the last ~4 KB
             let t = &msg.thinking;
             let start = t.char_indices().rev().nth(4000).map_or(0, |(i, _)| i);
-            let wrapped: Vec<String> = wrap(t[start..].trim(), w.saturating_sub(4)).into_iter().filter(|l| !l.trim().is_empty()).collect();
+            let wrapped: Vec<String> = wrap(t[start..].trim(), w.saturating_sub(4 + PYR_COLS + 1)).into_iter().filter(|l| !l.trim().is_empty()).collect();
             for l in wrapped.iter().skip(wrapped.len().saturating_sub(rows)) {
-                out.push(Line::from(vec![gutter(), Span::styled(l.clone(), think_style)]));
+                body.push(vec![gutter(), Span::styled(l.clone(), think_style)]);
             }
         }
+        out.extend(beside(spinner_rows(app), body));
     } else if !msg.thinking.is_empty() {
         // finished thinking: one collapsed line (Ctrl-O shows all)
         let took = msg.think_ms.map(secs).unwrap_or_default();
         out.push(Line::from(vec![
-            Span::styled("✕ ", Style::default().fg(th().dim)),
+            Span::styled("▲ ", Style::default().fg(th().dim)),
             Span::styled(format!("thought for {took}"), Style::default().fg(Color::Rgb(128, 128, 128))),
             Span::styled(if app.show_thinking { "  · ctrl-o hide" } else { "  · ctrl-o show" }, Style::default().fg(DIM)),
         ]));
@@ -1402,20 +1602,18 @@ fn assistant_lines(app: &App, msg: &crate::app::Msg, live: bool, w: usize) -> Ve
             }
         }
     }
-    if !msg.text.is_empty() {
-        for l in wrap(&msg.text, w) {
+    // hide memory tags (finished ones and one still being typed)
+    let shown = if live { crate::memory::visible(&msg.text) } else { msg.text.clone() };
+    if !shown.is_empty() {
+        for l in wrap(&shown, w) {
             out.push(Line::from(Span::styled(l, Style::default().fg(FG))));
         }
     }
     if live && !thinking_now {
         // waiting for the first token, or writing the answer
         let what = if msg.text.is_empty() { "waiting" } else { "writing" };
-        let mut sp = spinner(app);
-        sp.push(Span::styled(
-            format!(" {what} · {}", secs(msg.started.elapsed().as_millis())),
-            Style::default().fg(th().dim),
-        ));
-        out.push(Line::from(sp));
+        let label = vec![Span::styled(format!("{what} · {}", secs(msg.started.elapsed().as_millis())), Style::default().fg(th().dim))];
+        out.extend(beside(spinner_rows(app), vec![Vec::new(), label]));
     }
     out
 }
@@ -1495,6 +1693,37 @@ pub(crate) fn pad(area: Rect) -> Rect {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn info_line_fits_small_screens() {
+        use ratatui::text::Span;
+        let parts = || vec![
+            (0u8, vec![Span::raw("  ▶ build  · "), Span::raw("Qwen3.6 35B-A3B abliterated")]),
+            (5, vec![Span::raw("  ·  llama.cpp")]),
+            (4, vec![Span::raw("  ·  effort medium")]),
+            (2, vec![Span::raw("  ·  39.1 t/s")]),
+        ];
+        for width in [140usize, 100, 80, 60, 40] {
+            let hint = if width >= 100 { 40 } else { 12 };
+            let (line, show) = super::fit_info(parts(), width, hint);
+            let used = line.width() + if show { hint + 1 } else { 0 };
+            assert!(used <= width, "width {width}: {used}");
+        }
+        // wide: everything, in the original order
+        let (l, _) = super::fit_info(parts(), 200, 40);
+        let t: String = l.spans.iter().map(|s| s.content.to_string()).collect();
+        assert!(t.ends_with("llama.cpp  ·  effort medium  ·  39.1 t/s"));
+    }
+
+    #[test]
+    fn pyramid_turns_and_fits() {
+        let a = super::pyramid_frame(0.0);
+        let b = super::pyramid_frame(0.4);
+        assert_eq!(a.len(), super::PYR_ROWS);
+        assert!(a.iter().all(|r| r.chars().count() == super::PYR_COLS));
+        assert!(a.iter().any(|r| r.chars().any(|c| c != '\u{2800}')), "something is drawn");
+        assert_ne!(a, b, "it moves");
+    }
+
     use super::*;
     use unicode_width::UnicodeWidthStr;
 

@@ -16,6 +16,12 @@ pub struct Entry {
     pub completion: u64,
     #[serde(default)]
     pub est: bool,
+    /// generation speed of that answer (tokens/s, 0 = unknown)
+    #[serde(default)]
+    pub tps: f64,
+    /// the server's context window (tokens, 0 = unknown)
+    #[serde(default)]
+    pub ctx: u64,
 }
 
 impl Entry {
@@ -181,6 +187,17 @@ pub fn by_model(entries: &[Entry]) -> Vec<(String, u64, u64, u64, bool)> {
     out
 }
 
+/// Per model: (average tokens/s over answers that have it, largest context
+/// used = prompt + completion, context window). Zeros when unknown.
+pub fn speed_ctx(entries: &[Entry], model: &str) -> (f64, u64, u64) {
+    let es: Vec<&Entry> = entries.iter().filter(|e| e.model == model).collect();
+    let sp: Vec<f64> = es.iter().map(|e| e.tps).filter(|t| *t > 0.0).collect();
+    let avg = if sp.is_empty() { 0.0 } else { sp.iter().sum::<f64>() / sp.len() as f64 };
+    let used = es.iter().filter(|e| !e.est).map(|e| e.total()).max().unwrap_or(0);
+    let ctx = es.iter().map(|e| e.ctx).max().unwrap_or(0);
+    (avg, used, ctx)
+}
+
 /// Total tokens per day (index 0 = day 1), optionally for one model.
 pub fn daily(entries: &[Entry], month: &str, model: Option<&str>) -> Vec<u64> {
     let mut v = vec![0u64; days_in(month) as usize];
@@ -224,7 +241,7 @@ mod tests {
     use super::*;
 
     fn e(ts: u64, model: &str, p: u64, c: u64) -> Entry {
-        Entry { ts, profile: "x".into(), model: model.into(), prompt: p, completion: c, est: false }
+        Entry { ts, profile: "x".into(), model: model.into(), prompt: p, completion: c, est: false, tps: 0.0, ctx: 0 }
     }
 
     #[test]

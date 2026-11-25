@@ -8,10 +8,12 @@ mod stream;
 mod theme;
 mod config;
 mod font;
+mod memory;
 mod model;
 mod paths;
 mod profile;
 mod setup;
+mod skills;
 mod stats;
 mod ui;
 mod update;
@@ -220,7 +222,7 @@ fn run(term: &mut Term, app: &mut App) -> io::Result<()> {
         let timeout = if app.ghost_alive() {
             16 // delete fade-out: ~60 fps
         } else if app.streaming {
-            40
+            33 // turning pyramid: ~30 fps
         } else if app.toast_moving() {
             16 // toast sliding: ~60 fps
         } else if app.toast.is_some() {
@@ -311,6 +313,15 @@ fn run(term: &mut Term, app: &mut App) -> io::Result<()> {
 
 fn handle_key(app: &mut App, k: KeyEvent) {
     let code = k.code;
+    // forget popup: y = forget, esc = keep
+    if app.forget_ask.is_some() {
+        match code {
+            KeyCode::Char('y') | KeyCode::Enter => app.answer_forget(true),
+            KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('q') => app.answer_forget(false),
+            _ => {}
+        }
+        return;
+    }
     // memory popup: y = stop the other server(s) first, s = start anyway, esc = cancel
     if app.mem_ask.is_some() {
         match code {
@@ -466,7 +477,7 @@ fn handle_chat_key(app: &mut App, k: KeyEvent) {
                     p.idx = (p.idx + 1) % n;
                 }
             }
-            KeyCode::Char(c) if c.is_ascii_digit() && !typing => {
+            KeyCode::Char(c) if c.is_ascii_digit() && !typing && app.picker.as_ref().is_some_and(|p| p.kind != app::PickKind::Skill) => {
                 // number keys pick directly
                 let i = (c as u8 - b'0') as usize;
                 if i >= 1 && i <= n {

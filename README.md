@@ -9,7 +9,7 @@
 </pre>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-1.9.0.0-ee2c2c">
+  <img alt="version" src="https://img.shields.io/badge/version-1.10.0.0-ee2c2c">
   <img alt="rust" src="https://img.shields.io/badge/rust-%E2%89%A51.88-ee2c2c?logo=rust&logoColor=white">
   <img alt="tui" src="https://img.shields.io/badge/TUI-ratatui-8c1818">
   <img alt="platform" src="https://img.shields.io/badge/linux-CachyOS%20%C2%B7%20Arch%20%C2%B7%20Fedora%20%C2%B7%20Debian%20%C2%B7%20NixOS-111111?logo=linux&logoColor=white">
@@ -42,7 +42,7 @@ What a fresh install looks like (default LAIRZ profile, Blood theme, skull; the 
   ████  █  █  ███  █  █  ████     ████▄▄▄▄████
   ▀▀▀▀  ▀  ▀  ▀▀▀  ▀  ▀  ▀▀▀▀     ████████████
                                    ▀▀ ▀▀ ▀▀ ▀▀
-  LAIRZ  ·  local AI model manager  ·  v1.9.0.0
+  LAIRZ  ·  local AI model manager  ·  v1.10.0.0
 
    ▌ 1 ○ Example 8B (edit me)        missing   :8080 llama.cpp
 
@@ -181,14 +181,16 @@ Each model shows `●` when its server is up (`○` down), its size and port. `�
 
 ### Chat
 
-- Type and press `⏎`. The answer streams in; a turning, bouncing **✕** shows it is working.
-- **Thinking** — while the model reasons you see a live preview of its thoughts (2 lines; `medium` = 5 or `off` in settings → *think preview*). Then it folds into `✕ thought for 12s`; `Ctrl-O` shows or hides the full thinking.
+- Type and press `⏎`. The answer streams in; a small 3D pyramid turning on three axes shows it is working; it stops when the answer is done.
+- **Thinking** — while the model reasons you see a live preview of its thoughts (2 lines; `medium` = 5 or `off` in settings → *think preview*). Then it folds into `▲ thought for 12s`; `Ctrl-O` shows or hides the full thinking.
 - **Interrupt / leave** — `esc` always needs **two presses within 3 s**: while the model answers it interrupts; otherwise it goes back to the menu. The hint bottom-right says what the next Esc does.
 - **Plan / Build** — `Shift-Tab` switches. In *plan* mode the model is asked for a step-by-step plan instead of the final answer (your prompt shows `⏸`). *Build* is normal.
 - **Commands** — type `/` for the command popup (`↑↓` pick, `Tab` complete, `⏎` run). Commands that take an argument also open a picker when used without one.
 - **Copy** — drag over text with the mouse: it's copied when you let go (`✓ copied` appears). `/copy` copies the last answer.
 - **Scroll** — mouse wheel, `PgUp`/`PgDn`, `Shift-↑↓`; `End` jumps back to the bottom.
-- **Speed** — after each answer the line under the input shows how fast it was (`12.3 t/s`).
+- **Speed & context** — after each answer the line under the input shows how fast it was (`12.3 t/s`) and how full the model's context is (`ctx 3.2k/16k`, highlighted past 80 %). On a narrow screen the least important parts drop out instead of overlapping the hints. **Stats → usage** shows each model's average t/s and the largest context used this month.
+- **Skills** — `/skills` picks a skill for this chat (folders with a `SKILL.md`, the Claude Code / OpenCode format, in `~/.config/lairz/skills/`); its instructions go to the model and `✦ name` shows under the input. `/skills import` copies yours from `~/.claude/skills` and `~/.config/opencode/skills`; `/skills off` stops.
+- **Memory** — LairZ remembers useful facts about you: a **global** memory (all profiles and models) and one **per profile**. Both go to the model at the start of every chat. Save with `/remember <fact>` (profile) or `/remember global <fact>`; the model also saves lasting facts itself (`✓ remembered` toast, near-copies skipped, passwords/keys never stored). When the model thinks a fact is outdated, a **FORGET?** popup asks you first; `/forget <words>` does the same. `/memory` lists everything; in profiles `r` edits the profile memory, `g` the global one.
 - **Pictures** — `/image <file>` attaches a png/jpg/webp/gif/bmp to your next message (`📎 picture` shows under the input). Needs a model with an `mmproj` vision file.
 
 | command | what it does |
@@ -202,6 +204,10 @@ Each model shows `●` when its server is up (`○` down), its size and port. `�
 | `/retry` | ask the last question again |
 | `/undo` | remove the last question + answer |
 | `/export [file]` | save the chat as Markdown (no arg: popup with a default path) |
+| `/skills [name\|off\|import]` | use a skill in this chat (no arg: picker) |
+| `/remember [global] <fact>` | save a fact (profile memory, or global) |
+| `/memory` (`/mem`) | show what is remembered |
+| `/forget <words>` | forget matching facts (asks first) |
 | `/image <file>` (`/img`) | attach a picture to the next message (vision models) |
 | `/status` | model, server, settings |
 | `/settings` | settings popup |
@@ -283,6 +289,9 @@ History is kept forever, one file per month: `~/.local/share/lairz/usage/YYYY-MM
 | `~/.config/lairz/profiles/<name>/profile.toml` | a profile's look + chat settings |
 | `~/.config/lairz/profiles/<name>/models.toml` | a profile's models |
 | `~/.local/share/lairz/usage/` | token history |
+| `~/.config/lairz/skills/<name>/SKILL.md` | your skills (`/skills`) |
+| `~/.config/lairz/memory.md` | global memory (one `- fact` per line) |
+| `~/.config/lairz/profiles/<name>/memory.md` | that profile's memory |
 | `~/.local/share/lairz/exports/` | `/export` files |
 
 Environment: `LAIRZ_SRC` (source checkout for `lairz update`), `LAIRZ_BIN` (where it installs).
