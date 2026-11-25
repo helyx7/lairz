@@ -22,6 +22,12 @@ pub struct Config {
     pub update_check: String,
     /// version the user chose to skip in the update popup
     pub skip_version: String,
+    /// active profile (folder name under profiles/)
+    pub profile: String,
+    /// launch command chosen in setup (symlink in ~/.local/bin)
+    pub alias: String,
+    /// first-run setup finished
+    pub setup_done: bool,
 }
 
 impl Default for Config {
@@ -37,14 +43,16 @@ impl Default for Config {
             scroll_lines: 3,
             update_check: "on".into(),
             skip_version: String::new(),
+            profile: String::new(),
+            alias: String::new(),
+            setup_done: false,
         }
     }
 }
 
 impl Config {
     pub fn path() -> PathBuf {
-        let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
-        base.join("zoko57").join("config.toml")
+        crate::paths::config_dir().join("config.toml")
     }
 
     pub fn load() -> Config {
@@ -66,6 +74,16 @@ impl Config {
         }
         if let Ok(s) = toml::to_string_pretty(self) {
             let _ = std::fs::write(&p, s);
+        }
+        // chat settings also live in the active profile
+        if !self.profile.is_empty() {
+            if let Some(mut prof) = crate::profile::load(&self.profile) {
+                let st = crate::profile::Settings::from_cfg(self);
+                if prof.settings != st {
+                    prof.settings = st;
+                    let _ = crate::profile::save(&self.profile, &prof);
+                }
+            }
         }
     }
 }
