@@ -256,7 +256,7 @@ fn run(term: &mut Term, app: &mut App) -> io::Result<()> {
                         .chars()
                         .map(|c| if c == '\n' || c == '\r' || c == '\t' { ' ' } else { c })
                         .collect();
-                    app.input.push_str(&clean);
+                    app.insert_str(&clean);
                 }
                 _ => {}
             }
@@ -391,6 +391,7 @@ fn handle_chat_key(app: &mut App, k: KeyEvent) {
             KeyCode::Tab => {
                 let c = pal[sel];
                 app.input = if c.args.is_empty() { c.name.to_string() } else { format!("{} ", c.name) };
+                app.cursor_back = 0;
                 app.cmd_idx = 0;
                 return;
             }
@@ -429,7 +430,20 @@ fn handle_chat_key(app: &mut App, k: KeyEvent) {
                 app.ph_idx = app.ph_idx.wrapping_add(1);
             }
         }
+        // esc stops a running answer first; otherwise back to the menu
+        KeyCode::Esc if app.streaming => app.stop_stream(),
         KeyCode::Esc => app.screen = Screen::Menu,
+        // cursor movement / editing
+        KeyCode::Left if !app.streaming => app.cursor_left(),
+        KeyCode::Right if !app.streaming => app.cursor_right(),
+        KeyCode::Delete if !app.streaming => app.delete_forward(),
+        KeyCode::Char('a') if ctrl => app.cursor_home(),
+        KeyCode::Char('e') if ctrl => app.cursor_end(),
+        KeyCode::Char('w') if ctrl => {
+            if !app.streaming {
+                app.delete_word();
+            }
+        }
         KeyCode::Enter => {
             if app.streaming {
                 return;
@@ -446,7 +460,7 @@ fn handle_chat_key(app: &mut App, k: KeyEvent) {
         KeyCode::Backspace => {
             if !app.streaming {
                 app.cmd_idx = 0;
-                app.input.pop();
+                app.backspace();
                 if app.input.is_empty() {
                     app.ph_idx = app.ph_idx.wrapping_add(1); // new placeholder after deleting
                 }
@@ -455,7 +469,8 @@ fn handle_chat_key(app: &mut App, k: KeyEvent) {
         KeyCode::Char(c) => {
             if !app.streaming {
                 app.cmd_idx = 0;
-                app.input.push(c);
+                let mut b = [0u8; 4];
+                app.insert_str(c.encode_utf8(&mut b));
             }
         }
         _ => {}

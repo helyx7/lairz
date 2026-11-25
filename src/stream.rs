@@ -6,6 +6,8 @@ use std::time::Duration;
 
 pub enum Ev {
     Token(String),
+    /// a reasoning token arrived (content not forwarded, just "thinking")
+    Thinking,
     Done,
     Err(String),
 }
@@ -29,10 +31,15 @@ pub fn spawn(url: String, body: String) -> Receiver<Ev> {
                             break;
                         }
                         if let Ok(v) = serde_json::from_str::<serde_json::Value>(d) {
-                            if let Some(t) = v["choices"][0]["delta"]["content"].as_str() {
-                                if tx.send(Ev::Token(t.to_string())).is_err() {
+                            let delta = &v["choices"][0]["delta"];
+                            if let Some(t) = delta["content"].as_str() {
+                                if !t.is_empty() && tx.send(Ev::Token(t.to_string())).is_err() {
                                     return;
                                 }
+                            } else if delta["reasoning_content"].as_str().is_some_and(|t| !t.is_empty())
+                                && tx.send(Ev::Thinking).is_err()
+                            {
+                                return; // receiver dropped (esc): stop reading
                             }
                         }
                     }
