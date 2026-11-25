@@ -10,6 +10,10 @@ pub enum Screen {
     Settings,
     Stats,
     Chat,
+    /// look editor / setup wizard (setup.rs)
+    Wizard,
+    /// profile manager (setup.rs)
+    Profiles,
 }
 
 #[derive(PartialEq, Eq, Clone, Copy, Debug)]
@@ -92,6 +96,15 @@ pub struct App {
     pub ghost: Option<Ghost>,
     /// active profile's look (title, logo, art, theme)
     pub look: Look,
+    // --- wizard + profile manager ---
+    pub wizard: Option<crate::setup::Wizard>,
+    pub wizard_return: Screen,
+    pub prof_list: Vec<(String, crate::profile::Profile)>,
+    pub prof_idx: usize,
+    pub prof_confirm: bool,
+    pub prof_copy: Option<crate::setup::CopyPick>,
+    /// file to open in $EDITOR (TUI suspended), then reload
+    pub edit_file: Option<std::path::PathBuf>,
     /// cursor blink phase restarts here on every key (cursor solid while typing)
     pub blink_epoch: std::time::Instant,
 }
@@ -213,6 +226,7 @@ pub const COMMANDS: &[Command] = &[
     Command { name: "/status", aliases: &[], args: "", desc: "model, server and settings" },
     Command { name: "/settings", aliases: &["/set", "/config"], args: "", desc: "settings popup" },
     Command { name: "/effort", aliases: &[], args: "[low|medium|high]", desc: "reasoning effort" },
+    Command { name: "/profile", aliases: &["/profiles"], args: "[n|name]", desc: "profiles (no arg: manager)" },
     Command { name: "/keys", aliases: &["/shortcuts"], args: "", desc: "keyboard shortcuts" },
     Command { name: "/skills", aliases: &[], args: "", desc: "skills (stub)" },
     Command { name: "/exit", aliases: &["/quit"], args: "", desc: "leave chat (back to menu)" },
@@ -258,32 +272,78 @@ pub fn utc_stamp() -> String {
 
 impl App {
     pub fn new() -> Self {
-        let models = crate::model::registry();
-        // sizes computed once at startup (fast, no `du`)
-        let sizes: Vec<(String, bool)> = models
-            .iter()
-            .map(|m| {
-                let exists = stats::path_exists(&m.path);
-                let sz = if exists {
-                    stats::size_of(&m.path)
-                } else {
-                    "missing".into()
-                };
-                (sz, exists)
-            })
-            .collect();
-        let mut app = App::bare(Config::load(), models, sizes);
-        // preselect the last-used model
-        if !app.cfg.last_model.is_empty() {
-            if let Some(i) = app.models.iter().position(|m| m.name == app.cfg.last_model) {
-                app.menu_idx = i;
-            }
-        }
+        let mut cfg = Config::load();
+        // first start with profiles: the old setup becomes the "zoko57" profile
+        cfg.profile = crate::profile::ensure(&cfg);
+        let mut app = App::bare(cfg, Vec::new(), Vec::new());
+        app.load_profile();
         if app.cfg.update_check != "off" {
             app.update_rx = Some(crate::update::spawn_check());
         }
-        app.refresh_running();
         app
+    }
+
+    /// (Re)load everything that belongs to the active profile: settings,
+    /// models (+ sizes, running state) and look; applies the theme.
+    pub fn load_profile(&mut self) {
+        let slug = self.cfg.profile.clone();
+        let p = crate::profile::load(&slug).unwrap_or_default();
+        p.settings.apply(&mut self.cfg);
+        self.models = crate::model::registry_at(&crate::profile::models_path(&slug));
+        // sizes computed once per load (fast, no `du`)
+        self.sizes = self
+            .models
+            .iter()
+            .map(|m| {
+                let exists = stats::path_exists(&m.path);
+                let sz = if exists { stats::size_of(&m.path) } else { "missing".into() };
+                (sz, exists)
+            })
+            .collect();
+        self.running = vec![false; self.models.len()];
+        self.look = p.look();
+        crate::theme::set(self.look.theme);
+        // preselect the last-used model
+        self.menu_idx = 0;
+        if !self.cfg.last_model.is_empty() {
+            if let Some(i) = self.models.iter().position(|m| m.name == self.cfg.last_model) {
+                self.menu_idx = i;
+            }
+        }
+        self.chat_model = 0;
+        self.msgs.clear();
+        self.refresh_running();
+        self.cfg.save();
+    }
+
+    /// Re-read the profile list for the manager (keeps the cursor in range).
+    pub fn refresh_profiles(&mut self) {
+        self.prof_list = crate::profile::list();
+        let rows = self.prof_list.len() + usize::from(self.prof_list.len() < crate::profile::MAX);
+        self.prof_idx = self.prof_idx.min(rows.saturating_sub(1));
+    }
+
+    /// Open the profile manager on the active profile.
+    pub fn open_profiles(&mut self) {
+        self.refresh_profiles();
+        self.prof_idx = self.prof_list.iter().position(|(s, _)| *s == self.cfg.profile).unwrap_or(0);
+        self.prof_confirm = false;
+        self.prof_copy = None;
+        self.screen = Screen::Profiles;
+    }
+
+    /// Switch to another profile (saves the current one first).
+    pub fn switch_profile(&mut self, slug: &str) {
+        if crate::profile::load(slug).is_none() {
+            self.toast("✗ profile not found");
+            return;
+        }
+        self.cfg.save();
+        self.cfg.profile = slug.to_string();
+        self.load_profile();
+        self.screen = Screen::Menu;
+        let title = self.look.title.clone();
+        self.toast(format!("✓ profile {title}"));
     }
 
     /// Plain state with no I/O (no config read, no probes). Used by `new`
@@ -328,6 +388,13 @@ impl App {
             thinking: false,
             ghost: None,
             look: Look::classic(),
+            wizard: None,
+            wizard_return: Screen::Menu,
+            prof_list: Vec::new(),
+            prof_idx: 0,
+            prof_confirm: false,
+            prof_copy: None,
+            edit_file: None,
             blink_epoch: std::time::Instant::now(),
         }
     }
@@ -480,6 +547,26 @@ impl App {
             "/keys" => {
                 self.help_open = true;
             }
+            "/profile" => {
+                if arg.is_empty() {
+                    self.open_profiles();
+                } else {
+                    let list = crate::profile::list();
+                    let hit = arg
+                        .parse::<usize>()
+                        .ok()
+                        .and_then(|n| n.checked_sub(1))
+                        .filter(|i| *i < list.len())
+                        .or_else(|| list.iter().position(|(s, p)| s == arg || p.title.eq_ignore_ascii_case(arg) || p.name.eq_ignore_ascii_case(arg)));
+                    match hit {
+                        Some(i) => self.switch_profile(&list[i].0.clone()),
+                        None => {
+                            let names: Vec<String> = list.iter().enumerate().map(|(i, (_, p))| format!("{}:{}", i + 1, p.title)).collect();
+                            self.sys(format!("profiles: {}", names.join("  ")));
+                        }
+                    }
+                }
+            }
             "/settings" => {
                 self.chat_modal = true;
             }
@@ -604,7 +691,7 @@ impl App {
         }
         let home = dirs::home_dir().unwrap_or_else(|| ".".into());
         let path = if arg.is_empty() {
-            let dir = dirs::data_dir().unwrap_or_else(|| home.join(".local/share")).join("zoko57/exports");
+            let dir = crate::paths::data_dir().join("exports");
             dir.join(format!("chat-{}.md", utc_stamp()))
         } else if let Some(rest) = arg.strip_prefix("~/") {
             home.join(rest)
@@ -962,10 +1049,10 @@ impl App {
 
     /// Start/stop/restart the selected model's systemd unit.
     pub fn server_action(&mut self, action: &str) {
-        let m = &self.models[self.menu_idx.min(self.models.len().saturating_sub(1))];
         if self.menu_idx >= self.models.len() {
             return;
         }
+        let m = &self.models[self.menu_idx];
         match &m.unit {
             Some(u) => {
                 let label = m.label.clone();
@@ -983,9 +1070,9 @@ impl App {
         }
     }
 
-    /// Total selectable rows in the main menu: models + Settings, Stats, Quit.
+    /// Total selectable rows in the main menu: models + Settings, Profiles, Stats, Quit.
     pub fn menu_len(&self) -> usize {
-        self.models.len() + 3
+        self.models.len() + 4
     }
 
     pub fn menu_down(&mut self) {
@@ -1006,6 +1093,8 @@ impl App {
             self.screen = Screen::Settings;
             self.settings_idx = 0;
         } else if self.menu_idx == m + 1 {
+            self.open_profiles();
+        } else if self.menu_idx == m + 2 {
             self.refresh_stats();
             self.screen = Screen::Stats;
         } else {
@@ -1083,8 +1172,7 @@ mod tests {
 
     fn app() -> App {
         // keep any config writes (/effort etc.) away from the real ~/.config
-        let tmp = std::env::temp_dir().join(format!("zoko-test-{}", std::process::id()));
-        std::env::set_var("XDG_CONFIG_HOME", &tmp);
+        crate::paths::use_test_root("app");
         let m = Model {
             name: "t".into(),
             label: "Test Model".into(),
