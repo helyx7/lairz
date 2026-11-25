@@ -114,11 +114,12 @@ impl Profile {
         Theme::by_id(&self.theme)
     }
 
+    /// Art rows at the current art size (compact / large).
     pub fn art_rows(&self) -> Vec<String> {
         match self.art.as_str() {
-            "custom" => self.art_rows.clone(),
+            "custom" => crate::art::sized("custom", self.art_rows.clone()),
             "none" => Vec::new(),
-            id => crate::art::by_id(id),
+            id => crate::art::sized(id, crate::art::by_id(id)),
         }
     }
 
