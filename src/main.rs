@@ -408,13 +408,15 @@ fn handle_key(app: &mut App, k: KeyEvent) {
                 app.stats_tab = 1;
                 app.load_usage();
             }
-            KeyCode::Left | KeyCode::Char('h') if app.stats_tab == 1 => app.usage_month_step(-1),
-            KeyCode::Right | KeyCode::Char('l') if app.stats_tab == 1 => app.usage_month_step(1),
-            KeyCode::Up | KeyCode::Char('k') if app.stats_tab == 1 => {
-                let n = usage::by_model(&app.usage_cache).len() + 1;
-                app.usage_model = (app.usage_model + n - 1) % n;
-            }
-            KeyCode::Down | KeyCode::Char('j') if app.stats_tab == 1 => {
+            // usage calendar: ←→ day, ↑↓ week, [ ] or PgUp/PgDn month, m model, Home today
+            KeyCode::Left | KeyCode::Char('h') if app.stats_tab == 1 => app.usage_move_day(-1),
+            KeyCode::Right | KeyCode::Char('l') if app.stats_tab == 1 => app.usage_move_day(1),
+            KeyCode::Up | KeyCode::Char('k') if app.stats_tab == 1 => app.usage_move_day(-7),
+            KeyCode::Down | KeyCode::Char('j') if app.stats_tab == 1 => app.usage_move_day(7),
+            KeyCode::Char('[') | KeyCode::PageUp if app.stats_tab == 1 => app.usage_month_step(-1),
+            KeyCode::Char(']') | KeyCode::PageDown if app.stats_tab == 1 => app.usage_month_step(1),
+            KeyCode::Home if app.stats_tab == 1 => app.usage_today(),
+            KeyCode::Char('m') if app.stats_tab == 1 => {
                 let n = usage::by_model(&app.usage_cache).len() + 1;
                 app.usage_model = (app.usage_model + 1) % n;
             }

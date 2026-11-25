@@ -9,7 +9,7 @@
 </pre>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-1.6.0.0-ee2c2c">
+  <img alt="version" src="https://img.shields.io/badge/version-1.7.0.0-ee2c2c">
   <img alt="rust" src="https://img.shields.io/badge/rust-%E2%89%A51.88-ee2c2c?logo=rust&logoColor=white">
   <img alt="tui" src="https://img.shields.io/badge/TUI-ratatui-8c1818">
   <img alt="platform" src="https://img.shields.io/badge/linux-CachyOS%20%C2%B7%20Arch%20%C2%B7%20Fedora%20%C2%B7%20Debian%20%C2%B7%20NixOS-111111?logo=linux&logoColor=white">
@@ -205,10 +205,19 @@ Every answer is logged with the server's exact token counts (`usage` from llama-
 
 Open **Stats** (`t`) and press `Tab` (or `u`) for the **usage** view:
 
-- daily bar chart for the month on a grid (25 / 50 / 75 / 100 % lines, `▲` = today)
-- answers, prompt / completion / total tokens
-- per-model table; `↑↓` picks *all models* or one model (the chart follows)
-- `←→` browses older months
+- the month's total tokens in **big** block digits, answers count
+- a calendar of **dots**, one per day, colored from your theme: light = little use, dark = a lot (`·` = none)
+- the selected day `[●]`: its tokens, answers, prompt / completion and models
+- the month by model; `m` filters everything to one model
+- the year's total in medium digits, bottom-right
+
+| key | action |
+|-----|--------|
+| `←` `→` | previous / next day (walks into the next or previous month) |
+| `↑` `↓` | a week back / forward |
+| `[` `]` · `PgUp` `PgDn` | previous / next month |
+| `Home` | today |
+| `m` | all models / one model |
 
 ## Setup & profiles
 

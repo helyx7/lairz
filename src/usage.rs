@@ -40,6 +40,65 @@ pub fn civil(secs: i64) -> (i64, u32, u32, u32, u32, u32) {
     (y, m, d, (rem / 3600) as u32, (rem % 3600 / 60) as u32, (rem % 60) as u32)
 }
 
+/// Days since 1970-01-01 for a civil date (H. Hinnant).
+pub fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m as i64 + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+/// Parse "YYYY-MM".
+pub fn ym(month: &str) -> (i64, u32) {
+    month
+        .split_once('-')
+        .and_then(|(y, m)| Some((y.parse().ok()?, m.parse().ok()?)))
+        .unwrap_or((1970, 1))
+}
+
+/// Weekday of a date, Monday = 0 … Sunday = 6.
+pub fn weekday(month: &str, day: u32) -> u32 {
+    let (y, m) = ym(month);
+    ((days_from_civil(y, m, day) + 3).rem_euclid(7)) as u32
+}
+
+/// Month next to `month` (dir = -1 / +1).
+pub fn step_month(month: &str, dir: i32) -> String {
+    let (y, m) = ym(month);
+    let idx = y * 12 + (m as i64 - 1) + dir as i64;
+    format!("{:04}-{:02}", idx.div_euclid(12), idx.rem_euclid(12) + 1)
+}
+
+pub const MONTH_NAMES: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+/// "November 2026".
+pub fn month_title(month: &str) -> String {
+    let (y, m) = ym(month);
+    format!("{} {y}", MONTH_NAMES[(m as usize).clamp(1, 12) - 1])
+}
+
+/// Total tokens of a year, over all its month files.
+pub fn year_total(year: i64) -> u64 {
+    (1..=12).map(|m| load(&format!("{year:04}-{m:02}")).iter().map(|e| e.total()).sum::<u64>()).sum()
+}
+
+/// Entries of one day (optionally one model).
+pub fn on_day<'a>(entries: &'a [Entry], day: u32, model: Option<&str>) -> Vec<&'a Entry> {
+    entries.iter().filter(|e| day_of(e.ts) == day && model.is_none_or(|m| e.model == m)).collect()
+}
+
+/// Heat level 0..=4 of a value against the month's busiest day.
+pub fn level(v: u64, max: u64) -> usize {
+    if v == 0 || max == 0 {
+        0
+    } else {
+        (1 + (v * 4 - 1) / max).min(4) as usize
+    }
+}
+
 pub fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
@@ -197,6 +256,18 @@ mod tests {
         let d = daily(&nov, "2026-11", None);
         assert_eq!((d.len(), d[23], d[24]), (30, 2, 165));
         assert_eq!(daily(&nov, "2026-11", Some("A"))[24], 15);
+    }
+
+    #[test]
+    fn calendar_math() {
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+        assert_eq!(days_from_civil(2026, 11, 25), 1795564800 / 86400);
+        assert_eq!(weekday("2026-11", 25), 2); // Wednesday
+        assert_eq!(weekday("2026-11", 1), 6); // Sunday
+        assert_eq!(step_month("2026-12", 1), "2027-01");
+        assert_eq!(step_month("2026-01", -1), "2025-12");
+        assert_eq!(month_title("2026-11"), "November 2026");
+        assert_eq!((level(0, 10), level(1, 10), level(5, 10), level(10, 10)), (0, 1, 2, 4));
     }
 
     #[test]
