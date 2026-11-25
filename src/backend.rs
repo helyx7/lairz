@@ -69,5 +69,22 @@ pub fn chat_command(m: &Model, cfg: &Config) -> Result<Command, String> {
                 .args(["--temp", &cfg.temp.to_string()]);
             Ok(c)
         }
+        Backend::VLLM => {
+            let py = ml_python().ok_or("ml-venv python not found (~/tools/ml-venv)")?;
+            if !std::path::Path::new(&m.path).exists() {
+                return Err(format!("model dir missing: {}", m.path));
+            }
+            let home = dirs::home_dir().ok_or("no home dir")?;
+            let script = home.join("tools/zoko57/scripts/inkling_chat_vllm.py");
+            if !script.exists() {
+                return Err(format!("backend script missing: {}", script.display()));
+            }
+            let mut c = Command::new(py);
+            c.arg("-I")
+                .arg(script)
+                .arg(&m.path)
+                .args(["--temp", &cfg.temp.to_string()]);
+            Ok(c)
+        }
     }
 }

@@ -2,6 +2,7 @@
 pub enum Backend {
     LlamaCpp,
     Transformers,
+    VLLM,
 }
 
 impl Backend {
@@ -9,6 +10,7 @@ impl Backend {
         match self {
             Backend::LlamaCpp => "llama.cpp",
             Backend::Transformers => "transformers",
+            Backend::VLLM => "vLLM",
         }
     }
 }
@@ -77,6 +79,18 @@ pub fn registry() -> Vec<Model> {
             threads: 16,
             unit: None,
             note: Some("custom arch inkling2_loop; loads with transformers 5.25.0.dev0".into()),
+        },
+        Model {
+            name: "inkling-2-mini-uncensored".into(),
+            label: "Inkling-2-Mini (uncensored, LoRA-tuned)".into(),
+            size: "~19 GB safetensors + uncensored weights".into(),
+            backend: Backend::VLLM,
+            path: format!("{home}/inkling-2-mini-uncensored"),
+            mmproj: None,
+            port: 8091,
+            threads: 16,
+            unit: None,
+            note: Some("NVFP4 quantized; uses base safetensors; LoRA-tuned uncensored; vLLM backend".into()),
         },
     ]
 }
