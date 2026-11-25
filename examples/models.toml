@@ -32,3 +32,16 @@ threads = 8
 # port    = 8081
 # threads = 16
 # unit    = "llama-server-big.service"
+
+# Inkling-2-Mini (Unsloth GGUF), runs on an 8 GB GPU + RAM.
+# Server: examples/llama-server-inkling.service
+# [[model]]
+# name    = "inkling-2-mini"
+# label   = "Inkling-2-Mini (UD-Q4_K_M)"
+# size    = "16 GB"
+# backend = "llamacpp"
+# path    = "~/models/Inkling-2-Mini/Inkling-2-Mini-UD-Q4_K_M.gguf"
+# mmproj  = "~/models/Inkling-2-Mini/mmproj-F16.gguf"
+# port    = 8092
+# threads = 16
+# unit    = "llama-server-inkling.service"
