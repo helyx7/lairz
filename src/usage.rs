@@ -1,0 +1,213 @@
+//! Token usage history: one JSON line per answer, one file per month
+//! (`<data>/usage/YYYY-MM.jsonl`, UTC), kept forever. Counts come from the
+//! server (`usage` in the last stream chunk); if a server sends none they
+//! are estimated (~4 chars per token) and flagged `est`.
+use serde::{Deserialize, Serialize};
+use std::io::Write;
+use std::path::PathBuf;
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Entry {
+    /// unix seconds
+    pub ts: u64,
+    pub profile: String,
+    pub model: String,
+    pub prompt: u64,
+    pub completion: u64,
+    #[serde(default)]
+    pub est: bool,
+}
+
+impl Entry {
+    pub fn total(&self) -> u64 {
+        self.prompt + self.completion
+    }
+}
+
+/// (year, month, day, hour, minute, second) in UTC for unix seconds
+/// (civil-from-days, H. Hinnant).
+pub fn civil(secs: i64) -> (i64, u32, u32, u32, u32, u32) {
+    let (days, rem) = (secs.div_euclid(86400), secs.rem_euclid(86400));
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    (y, m, d, (rem / 3600) as u32, (rem % 3600 / 60) as u32, (rem % 60) as u32)
+}
+
+pub fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// "YYYY-MM" of a timestamp.
+pub fn month_of(ts: u64) -> String {
+    let (y, m, ..) = civil(ts as i64);
+    format!("{y:04}-{m:02}")
+}
+
+pub fn day_of(ts: u64) -> u32 {
+    civil(ts as i64).2
+}
+
+pub fn days_in(month: &str) -> u32 {
+    let (y, m) = month.split_once('-').map(|(y, m)| (y.parse::<i64>().unwrap_or(1970), m.parse::<u32>().unwrap_or(1))).unwrap_or((1970, 1));
+    match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        _ if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 => 29,
+        _ => 28,
+    }
+}
+
+pub fn dir() -> PathBuf {
+    crate::paths::data_dir().join("usage")
+}
+
+fn file(month: &str) -> PathBuf {
+    dir().join(format!("{month}.jsonl"))
+}
+
+/// Append one answer to its month's file.
+pub fn record(e: &Entry) -> Result<(), String> {
+    std::fs::create_dir_all(dir()).map_err(|e| e.to_string())?;
+    let line = serde_json::to_string(e).map_err(|e| e.to_string())?;
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(file(&month_of(e.ts))).map_err(|e| e.to_string())?;
+    writeln!(f, "{line}").map_err(|e| e.to_string())
+}
+
+/// All entries of a month (bad lines are skipped, never fatal).
+pub fn load(month: &str) -> Vec<Entry> {
+    std::fs::read_to_string(file(month))
+        .map(|s| s.lines().filter_map(|l| serde_json::from_str(l).ok()).collect())
+        .unwrap_or_default()
+}
+
+/// Months that have a history file, oldest first; always includes `current`.
+pub fn months(current: &str) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir())
+        .map(|rd| {
+            rd.flatten()
+                .filter_map(|e| e.file_name().to_str()?.strip_suffix(".jsonl").map(str::to_string))
+                .filter(|m| m.len() == 7 && m.as_bytes()[4] == b'-')
+                .collect()
+        })
+        .unwrap_or_default();
+    if !v.iter().any(|m| m == current) {
+        v.push(current.to_string());
+    }
+    v.sort();
+    v
+}
+
+/// Per-model totals for a month: (model, requests, prompt, completion, any estimated).
+pub fn by_model(entries: &[Entry]) -> Vec<(String, u64, u64, u64, bool)> {
+    let mut out: Vec<(String, u64, u64, u64, bool)> = Vec::new();
+    for e in entries {
+        match out.iter_mut().find(|r| r.0 == e.model) {
+            Some(r) => {
+                r.1 += 1;
+                r.2 += e.prompt;
+                r.3 += e.completion;
+                r.4 |= e.est;
+            }
+            None => out.push((e.model.clone(), 1, e.prompt, e.completion, e.est)),
+        }
+    }
+    out.sort_by(|a, b| (b.2 + b.3).cmp(&(a.2 + a.3)));
+    out
+}
+
+/// Total tokens per day (index 0 = day 1), optionally for one model.
+pub fn daily(entries: &[Entry], month: &str, model: Option<&str>) -> Vec<u64> {
+    let mut v = vec![0u64; days_in(month) as usize];
+    for e in entries.iter().filter(|e| model.is_none_or(|m| e.model == m)) {
+        let d = day_of(e.ts) as usize;
+        if d >= 1 && d <= v.len() {
+            v[d - 1] += e.total();
+        }
+    }
+    v
+}
+
+/// 1234 → "1.2k", 1_250_000 → "1.25M".
+pub fn short(n: u64) -> String {
+    match n {
+        0..=999 => n.to_string(),
+        1_000..=999_999 => format!("{:.1}k", n as f64 / 1e3),
+        _ => format!("{:.2}M", n as f64 / 1e6),
+    }
+}
+
+/// Round a chart maximum up to a tidy number (1, 2, 5 × 10ⁿ).
+pub fn nice_max(v: u64) -> u64 {
+    if v == 0 {
+        return 10;
+    }
+    let mut p = 1u64;
+    while p * 10 <= v {
+        p *= 10;
+    }
+    for k in [1, 2, 5, 10] {
+        if k * p >= v {
+            return k * p;
+        }
+    }
+    10 * p
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn e(ts: u64, model: &str, p: u64, c: u64) -> Entry {
+        Entry { ts, profile: "x".into(), model: model.into(), prompt: p, completion: c, est: false }
+    }
+
+    #[test]
+    fn dates() {
+        assert_eq!(civil(0), (1970, 1, 1, 0, 0, 0));
+        // 1795564800 = 2026-11-25 00:00:00 UTC
+        assert_eq!(civil(1795564800 + 16 * 3600 + 5), (2026, 11, 25, 16, 0, 5));
+        assert_eq!(month_of(1795564800), "2026-11");
+        assert_eq!(days_in("2026-02"), 28);
+        assert_eq!(days_in("2028-02"), 29);
+        assert_eq!(days_in("2026-11"), 30);
+    }
+
+    #[test]
+    fn record_load_and_aggregate() {
+        crate::paths::use_test_root("usage");
+        let base = 1795564800; // 2026-11-25 00:00 UTC
+        record(&e(base, "A", 10, 5)).unwrap();
+        record(&e(base + 3600, "B", 100, 50)).unwrap();
+        record(&e(base - 86400, "A", 1, 1)).unwrap(); // 24th
+        record(&e(base + 40 * 86400, "A", 7, 7)).unwrap(); // next month
+        let nov = load("2026-11");
+        assert_eq!(nov.len(), 3);
+        assert_eq!(months("2026-11"), vec!["2026-11".to_string(), "2027-01".to_string()]);
+        assert_eq!(months("2026-12"), vec!["2026-11".to_string(), "2026-12".to_string(), "2027-01".to_string()]);
+        let bm = by_model(&nov);
+        assert_eq!(bm[0], ("B".into(), 1, 100, 50, false));
+        assert_eq!(bm[1], ("A".into(), 2, 11, 6, false));
+        let d = daily(&nov, "2026-11", None);
+        assert_eq!((d.len(), d[23], d[24]), (30, 2, 165));
+        assert_eq!(daily(&nov, "2026-11", Some("A"))[24], 15);
+    }
+
+    #[test]
+    fn formatting() {
+        assert_eq!(short(999), "999");
+        assert_eq!(short(1234), "1.2k");
+        assert_eq!(short(1_250_000), "1.25M");
+        assert_eq!(nice_max(0), 10);
+        assert_eq!(nice_max(7), 10);
+        assert_eq!(nice_max(130), 200);
+        assert_eq!(nice_max(4500), 5000);
+        assert_eq!(nice_max(5000), 5000);
+    }
+}
