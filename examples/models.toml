@@ -1,0 +1,34 @@
+# LairZ — model list for one profile.
+# Lives at ~/.config/lairz/profiles/<profile>/models.toml
+# Edit it from LairZ: Profiles (p) → m. Save and it is reloaded; no recompile.
+# Each [[model]] is one row in the menu (keys 1-9 open it).
+#
+# llama.cpp (GGUF) models are chatted with through their llama-server,
+# started like this (one server per model, each on its own port):
+#   llama-server -m ~/models/your-model.gguf --port 8080 --jinja -ngl 99
+# If you run that server as a systemd --user service (see
+# examples/llama-server.service), put its name in `unit` and the menu keys
+# x (start/stop) and R (restart) control it.
+
+[[model]]
+name    = "example-8b"                      # short id, used by /model
+label   = "Example 8B (edit me)"            # shown in the menu
+size    = "Q4_K_M"                          # free text (quant)
+backend = "llamacpp"                        # llamacpp | transformers
+path    = "~/models/example-8b-Q4_K_M.gguf" # the file (size + "missing" check)
+port    = 8080                              # where its llama-server listens
+threads = 8
+# unit  = "llama-server.service"            # optional: systemd --user unit
+# note  = "a warning shown under the entry" # optional
+
+# A second model on another port — uncomment and edit:
+# [[model]]
+# name    = "big-model"
+# label   = "Big model 30B"
+# size    = "Q4_K_M"
+# backend = "llamacpp"
+# path    = "~/models/big-model-Q4_K_M.gguf"
+# mmproj  = "~/models/big-model-mmproj.gguf" # optional vision projector
+# port    = 8081
+# threads = 16
+# unit    = "llama-server-big.service"

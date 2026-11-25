@@ -80,14 +80,22 @@ pub fn legacy_path() -> PathBuf {
     crate::paths::config_dir().join("models.toml")
 }
 
+/// "~/x" → "<home>/x" so model files can be written with ~.
+fn expand(p: &str) -> String {
+    match p.strip_prefix("~/") {
+        Some(rest) => dirs::home_dir().map(|h| h.join(rest).display().to_string()).unwrap_or_else(|| p.to_string()),
+        None => p.to_string(),
+    }
+}
+
 fn entry_to_model(e: Entry) -> Model {
     Model {
         backend: Backend::from_str(&e.backend),
         name: e.name,
         label: e.label,
         size: e.size,
-        path: e.path,
-        mmproj: e.mmproj,
+        path: expand(&e.path),
+        mmproj: e.mmproj.as_deref().map(expand),
         port: e.port,
         threads: e.threads,
         unit: e.unit,
@@ -111,15 +119,15 @@ pub fn registry_at(p: &std::path::Path) -> Vec<Model> {
     }
 }
 
-/// Write the built-in example models to `p` (creating folders).
+/// The commented example list written for new profiles / installs.
+pub const EXAMPLE: &str = include_str!("../examples/models.toml");
+
+/// Write the example models file to `p` (creating folders).
 pub fn write_defaults(p: &std::path::Path) {
     if let Some(dir) = p.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let file = ModelFile { model: defaults() };
-    if let Ok(s) = toml::to_string_pretty(&file) {
-        let _ = std::fs::write(p, s);
-    }
+    let _ = std::fs::write(p, EXAMPLE);
 }
 
 /// Does this models file parse? (for a status message after editing)
@@ -128,52 +136,21 @@ pub fn check(p: &std::path::Path) -> Result<usize, String> {
     toml::from_str::<ModelFile>(&s).map(|f| f.model.len()).map_err(|e| e.message().to_string())
 }
 
+/// Models used when a models file can't be read: the example entries.
 fn defaults() -> Vec<Entry> {
-    let home = dirs::home_dir()
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|| "/home/magicfrog75".into());
-    vec![
-        Entry {
-            name: "qwen3.6-35b-abl".into(),
-            label: "Qwen3.6 35B-A3B abliterated".into(),
-            size: "Q4_K".into(),
-            backend: "llamacpp".into(),
-            path: format!(
-                "{home}/models/Huihui-Qwen3.6-35B-A3B/Huihui-Qwen3.6-35B-A3B-abliterated-ggml-model-Q4_K.gguf"
-            ),
-            mmproj: Some(format!(
-                "{home}/models/Huihui-Qwen3.6-35B-A3B/mmproj-model-f16.gguf"
-            )),
-            port: 8081,
-            threads: 16,
-            unit: Some("llama-server-35b.service".into()),
-            note: None,
-        },
-        Entry {
-            name: "qwen3.5-4b-unc".into(),
-            label: "Qwen3.5 4B uncensored".into(),
-            size: "Q4_K_M".into(),
-            backend: "llamacpp".into(),
-            path: format!("{home}/models/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf"),
-            mmproj: Some(format!(
-                "{home}/models/mmproj-Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-BF16.gguf"
-            )),
-            port: 8080,
-            threads: 8,
-            unit: Some("llama-server.service".into()),
-            note: None,
-        },
-        Entry {
-            name: "inkling-2-mini-base".into(),
-            label: "Inkling-2-Mini (base)".into(),
-            size: "safetensors".into(),
-            backend: "transformers".into(),
-            path: format!("{home}/inkling-2-mini-base"),
-            mmproj: None,
-            port: 8090,
-            threads: 16,
-            unit: None,
-            note: Some("custom arch inkling2_loop; needs vendor code, may not load".into()),
-        },
-    ]
+    toml::from_str::<ModelFile>(EXAMPLE).map(|f| f.model).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn example_file_parses_and_expands_home() {
+        let m: Vec<Model> = defaults().into_iter().map(entry_to_model).collect();
+        assert_eq!(m.len(), 1);
+        assert_eq!(m[0].port, 8080);
+        assert!(!m[0].path.starts_with('~'), "{}", m[0].path);
+        assert!(m[0].unit.is_none());
+    }
 }
