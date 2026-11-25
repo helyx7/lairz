@@ -558,11 +558,10 @@ fn handle_chat_key(app: &mut App, k: KeyEvent) {
                 app.ph_idx = app.ph_idx.wrapping_add(1);
             }
         }
-        // while answering: esc twice (within 3 s) interrupts; idle: back to the menu
-        KeyCode::Esc if app.streaming => {
-            app.esc_while_streaming();
+        // esc twice (within 3 s): interrupts while answering, else back to the menu
+        KeyCode::Esc => {
+            app.chat_esc();
         }
-        KeyCode::Esc => app.screen = Screen::Menu,
         // cursor movement / editing
         KeyCode::Left if !app.streaming => app.cursor_left(),
         KeyCode::Right if !app.streaming => app.cursor_right(),
