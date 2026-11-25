@@ -1232,22 +1232,39 @@ fn highlight<'a>(line: Line<'a>, from: usize, to: usize) -> Line<'a> {
     Line::from(out)
 }
 
-/// Small toast in the top-right corner (e.g. "✓ copied 42 chars").
+/// Toast in the top-right corner (e.g. "✓ copied 42 chars"): slides in
+/// from the right edge, rounded frame and accent bar in the theme, slides
+/// back out.
 fn draw_toast(f: &mut Frame, area: Rect, app: &App) {
-    let Some((msg, _)) = &app.toast else { return };
+    use ratatui::widgets::BorderType;
     use unicode_width::UnicodeWidthStr;
-    let w = (msg.width() as u16 + 4).min(area.width);
-    let rect = Rect { x: area.x + area.width.saturating_sub(w + 1), y: area.y + 1, width: w, height: 3 };
+    let Some((msg, born)) = &app.toast else { return };
+    let ok = !msg.starts_with('✗');
+    // split the icon from the text so they can be styled apart
+    let (icon, text) = match msg.split_once(' ') {
+        Some((i, t)) if i == "✓" || i == "✗" => (i.to_string(), t.to_string()),
+        _ => (if ok { "✓".into() } else { "✗".into() }, msg.clone()),
+    };
+    let w = (text.width() as u16 + 8).min(area.width.saturating_sub(2));
+    let off = crate::app::toast_offset(born.elapsed().as_millis());
+    let home_x = area.x + area.width.saturating_sub(w + 1);
+    let x = home_x + ((area.right().saturating_sub(home_x)) as f64 * off).round() as u16;
+    if x >= area.right() {
+        return;
+    }
+    let rect = Rect { x, y: area.y + 1, width: w.min(area.right() - x), height: 3 };
     f.render_widget(Clear, rect);
-    let ok = msg.starts_with('✓');
+    let accent = if ok { crate::theme::rgb(th().top) } else { th().accent };
+    let line = Line::from(vec![
+        Span::styled("▌", Style::default().fg(accent)),
+        Span::styled(format!(" {icon} "), Style::default().fg(accent).add_modifier(Modifier::BOLD)),
+        Span::styled(text, Style::default().fg(WHITE).add_modifier(Modifier::BOLD)),
+    ]);
     f.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            format!(" {msg}"),
-            Style::default().fg(if ok { Color::Green } else { th().accent }).add_modifier(Modifier::BOLD),
-        )))
-        .block(
+        Paragraph::new(line).block(
             Block::default()
                 .borders(Borders::ALL)
+                .border_type(BorderType::Rounded)
                 .border_style(Style::default().fg(th().dim))
                 .style(Style::default().bg(th().panel)),
         ),
