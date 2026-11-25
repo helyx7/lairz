@@ -273,7 +273,8 @@ fn draw_help(f: &mut Frame, area: Rect, app: &App) {
         Screen::Chat => "",
     };
     // narrow terminal: drop the verbose labels so the whole line fits
-    let txt = if app.screen == Screen::Menu && (area.width as usize) < txt.chars().count() + 2 {
+    let status_w = if app.status.is_empty() { 0 } else { app.status.chars().count() + 4 };
+    let txt = if app.screen == Screen::Menu && (area.width as usize) < txt.chars().count() + status_w + 2 {
         "  ↑↓ ⏎ chat  x srv  R  s set  t stats  ? keys  q quit"
     } else {
         txt
@@ -402,14 +403,15 @@ fn draw_keys_modal(f: &mut Frame, area: Rect, app: &App) {
         (
             "CHAT",
             &[
-                ("⏎", "send"),
+                ("⏎ · /", "send · command popup"),
                 ("↑ ↓", "previous / next message"),
-                ("Ctrl-U", "clear input"),
+                ("← → · Ctrl-A/E", "cursor · line start/end"),
+                ("Ctrl-W · Ctrl-U", "delete word · clear input"),
+                ("mouse drag", "select + copy"),
                 ("wheel · PgUp PgDn", "scroll transcript"),
                 ("Shift-↑↓", "scroll one line"),
                 ("Home / End", "top / follow bottom"),
-                ("/help  /settings", "commands / settings"),
-                ("esc", "back to menu"),
+                ("esc", "stop answer · back to menu"),
             ],
         ),
         ("ANYWHERE", &[("F1", "this popup"), ("Ctrl-C", "quit")]),
