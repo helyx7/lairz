@@ -17,7 +17,7 @@ set -euo pipefail
 MIN_RUST="1.88"   # highest MSRV among dependencies (Cargo.lock)
 PREFIX="${HOME}/.local/bin"
 SRC_DEFAULT="${HOME}/tools/lairz"
-REPO="${LAIRZ_REPO:-${ZOKO_REPO:-git@github.com:helyx7/lairz.git}}"
+REPO="${LAIRZ_REPO:-git@github.com:helyx7/lairz.git}"
 DEPS=1
 DRY=0
 SRC=""
@@ -42,14 +42,14 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-if [ "$(id -u)" = 0 ] && [ "${LAIRZ_ALLOW_ROOT:-${ZOKO_ALLOW_ROOT:-0}}" != 1 ]; then
+if [ "$(id -u)" = 0 ] && [ "${LAIRZ_ALLOW_ROOT:-0}" != 1 ]; then
   die "run as your normal user (sudo is used only for packages)"
 fi
 red "LairZ installer"
 
 # ---- distro detection ------------------------------------------------------
 ID="unknown"; ID_LIKE=""
-OS_RELEASE="${ZOKO_OS_RELEASE:-/etc/os-release}"   # override only for testing
+OS_RELEASE="${LAIRZ_OS_RELEASE:-/etc/os-release}"   # override only for testing
 if [ -r "$OS_RELEASE" ]; then
   # shellcheck disable=SC1090
   . "$OS_RELEASE"
@@ -70,7 +70,7 @@ for id in ${ID:-} ${ID_LIKE:-}; do
 done
 dim "distro: ${PRETTY_NAME:-$ID} → ${family}"
 
-if [ "$family" = nix ] || { [ -z "${ZOKO_OS_RELEASE:-}" ] && [ -e /etc/NIXOS ]; }; then
+if [ "$family" = nix ] || { [ -z "${LAIRZ_OS_RELEASE:-}" ] && [ -e /etc/NIXOS ]; }; then
   cat <<'EOF'
 NixOS detected — install with the flake instead:
 
@@ -151,7 +151,7 @@ else
     run git -C "$SRC" pull --ff-only
   else
     run mkdir -p "$(dirname "$SRC")"
-    run git clone "$REPO" "$SRC" || die "clone failed — private repo: check your SSH key / access (ZOKO_REPO=...)"
+    run git clone "$REPO" "$SRC" || die "clone failed — private repo: check your SSH key / access (LAIRZ_REPO=...)"
   fi
 fi
 
@@ -159,14 +159,6 @@ fi
 run cargo build --release --locked --manifest-path "$SRC/Cargo.toml"
 run mkdir -p "$PREFIX"
 run install -m 755 "$SRC/target/release/lairz" "$PREFIX/lairz"
-
-# upgrade from Zoko57: the old `zoko` binary becomes a link to lairz, so
-# `zoko` (and shell functions that call it) keep working
-old="$PREFIX/zoko"
-if [ -f "$old" ] && [ ! -L "$old" ] && "$old" --version 2>/dev/null | grep -q '^zoko '; then
-  dim "replacing the old Zoko57 binary $old with a link to lairz"
-  run ln -sf "$PREFIX/lairz" "$old"
-fi
 
 if [ "$DRY" = 0 ]; then
   ok "installed $("$PREFIX/lairz" --version) → $PREFIX/lairz"

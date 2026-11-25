@@ -9,7 +9,7 @@
 </pre>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-1.8.1.1-ee2c2c">
+  <img alt="version" src="https://img.shields.io/badge/version-1.8.1.2-ee2c2c">
   <img alt="rust" src="https://img.shields.io/badge/rust-%E2%89%A51.88-ee2c2c?logo=rust&logoColor=white">
   <img alt="tui" src="https://img.shields.io/badge/TUI-ratatui-8c1818">
   <img alt="platform" src="https://img.shields.io/badge/linux-CachyOS%20%C2%B7%20Arch%20%C2%B7%20Fedora%20%C2%B7%20Debian%20%C2%B7%20NixOS-111111?logo=linux&logoColor=white">
@@ -42,7 +42,7 @@ What a fresh install looks like (default LAIRZ profile, Blood theme, skull; the 
   ████  █  █  ███  █  █  ████     ████▄▄▄▄████
   ▀▀▀▀  ▀  ▀  ▀▀▀  ▀  ▀  ▀▀▀▀     ████████████
                                    ▀▀ ▀▀ ▀▀ ▀▀
-  LAIRZ  ·  local AI model manager  ·  v1.8.1.1
+  LAIRZ  ·  local AI model manager  ·  v1.8.1.2
 
    ▌ 1 ○ Example 8B (edit me)        missing   :8080 llama.cpp
 
@@ -279,15 +279,11 @@ History is kept forever, one file per month: `~/.local/share/lairz/usage/YYYY-MM
 | `~/.local/share/lairz/usage/` | token history |
 | `~/.local/share/lairz/exports/` | `/export` files |
 
-Environment: `LAIRZ_SRC` (source checkout for `lairz update`), `LAIRZ_BIN` (where it installs). Old `ZOKO_SRC` / `ZOKO_BIN` still work.
+Environment: `LAIRZ_SRC` (source checkout for `lairz update`), `LAIRZ_BIN` (where it installs).
 
 ## Updating
 
 `lairz update` pulls, rebuilds and reinstalls. On start LairZ quietly checks the repo (with your own git/SSH access, so it works with the private repo) and offers an update popup when a newer version exists: `u` update now, `n` skip that version, `esc` later (`U` in the menu reopens it). Turn it off in settings → *update check*. Nix: `nix profile upgrade lairz`.
-
-### Upgrading from Zoko57
-
-Run `./install.sh` once. Everything is kept: `~/.config/zoko57` is copied to `~/.config/lairz` and becomes the **zoko57** profile (ZOKO57 logo, Blood, skull, your models and settings), and `zoko` keeps working as a link to `lairz`.
 
 ## For developers
 
