@@ -67,16 +67,16 @@ pub fn registry() -> Vec<Model> {
             note: None,
         },
         Model {
-            name: "inkling-2-mini-uncensored".into(),
-            label: "Inkling-2-Mini (uncensored)".into(),
-            size: "~25 MB + LoRA adapter".into(),
+            name: "inkling-2-mini-base".into(),
+            label: "Inkling-2-Mini (base)".into(),
+            size: "~19 GB safetensors".into(),
             backend: Backend::Transformers,
-            path: format!("{home}/inkling-2-mini-uncensored"),
+            path: format!("{home}/inkling-2-mini-base"),
             mmproj: None,
             port: 8090,
             threads: 16,
             unit: None,
-            note: Some("custom arch inkling2_loop; LoRA-tuned, loads with trust_remote_code=True".into()),
+            note: Some("custom arch inkling2_loop; loads with transformers 5.25.0.dev0".into()),
         },
     ]
 }
