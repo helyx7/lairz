@@ -508,6 +508,58 @@ pub fn wrap(s: &str, w: usize) -> Vec<String> {
     out
 }
 
+/// Chat welcome block: ZOKO57 block logo (left) + skull (right), skull
+/// vertically centered on the word, model name tucked under the word.
+fn welcome_lines(label: &str) -> Vec<Line<'static>> {
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    lines.push(Line::from(""));
+    // ZOKO57 block logo (left) + skull (right), skull vertically centered on the word
+    let skull: Vec<&str> = CHATLOGO.lines().collect();
+    let st = skull.len();
+
+    let mut block: Vec<(String, Color)> = Vec::new();
+    let bt = LOGO.len();
+    for (i, row) in LOGO.iter().enumerate() {
+        block.push((row.to_string(), logo_color(i, bt + 1)));
+    }
+    let shadow: String = LOGO[LOGO.len() - 1]
+        .chars()
+        .map(|c| if c == '█' { '▀' } else { ' ' })
+        .collect();
+    block.push((shadow, Color::Rgb(84, 10, 10)));
+
+    let bw = LOGO.iter().map(|s| s.chars().count()).max().unwrap_or(0);
+    let gap = "   ";
+    let total = block.len().max(st);
+    let block_off = (total - block.len()) / 2; // center the word against the skull
+    let skull_off = total.saturating_sub(st) / 2;
+    let name_row = block_off + block.len(); // name just under the word
+    let center = bw.saturating_sub(label.chars().count()) / 2;
+    let name_indent = center + center / 2; // center-right
+    let n = total.max(name_row + 1);
+    for r in 0..n {
+        let (lraw, lcol) = if r >= block_off && r < block_off + block.len() {
+            (block[r - block_off].0.clone(), block[r - block_off].1)
+        } else if r == name_row {
+            (format!("{}{}", " ".repeat(name_indent), label), RED_DIM)
+        } else {
+            (String::new(), FG)
+        };
+        let ltxt = format!("{:<w$}", lraw, w = bw);
+        let (rtxt, rcol) = if r >= skull_off && r < skull_off + st {
+            (skull[r - skull_off].to_string(), logo_color(r - skull_off, st))
+        } else {
+            (String::new(), FG)
+        };
+        lines.push(Line::from(vec![
+            Span::styled(format!("  {ltxt}"), Style::default().fg(lcol).add_modifier(Modifier::BOLD)),
+            Span::styled(gap.to_string(), Style::default()),
+            Span::styled(rtxt, Style::default().fg(rcol).add_modifier(Modifier::BOLD)),
+        ]));
+    }
+    lines
+}
+
 fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
     let m = &app.models[app.chat_model];
     let chunks = Layout::default()
@@ -535,56 +587,11 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
     let w = body.width.saturating_sub(2) as usize;
     let h = body.height as usize;
 
-    // welcome = only the system marker, no real turns yet
-    let has_turns = app.msgs.iter().any(|x| !x.text.is_empty());
-    let mut lines: Vec<Line> = Vec::new();
-    if !has_turns {
+    // the logo + model name always open the transcript (like Claude Code's
+    // header): it scrolls with the conversation and comes back after /clear
+    let mut lines: Vec<Line> = welcome_lines(&m.label);
+    if app.msgs.iter().any(|x| !x.text.is_empty()) {
         lines.push(Line::from(""));
-        // ZOKO57 block logo (left) + skull (right), skull vertically centered on the word
-        let skull: Vec<&str> = CHATLOGO.lines().collect();
-        let st = skull.len();
-
-        let mut block: Vec<(String, Color)> = Vec::new();
-        let bt = LOGO.len();
-        for (i, row) in LOGO.iter().enumerate() {
-            block.push((row.to_string(), logo_color(i, bt + 1)));
-        }
-        let shadow: String = LOGO[LOGO.len() - 1]
-            .chars()
-            .map(|c| if c == '█' { '▀' } else { ' ' })
-            .collect();
-        block.push((shadow, Color::Rgb(84, 10, 10)));
-
-        let bw = LOGO.iter().map(|s| s.chars().count()).max().unwrap_or(0);
-        let gap = "   ";
-        let total = block.len().max(st);
-        let block_off = (total - block.len()) / 2; // center the word against the skull
-        let skull_off = total.saturating_sub(st) / 2;
-        let name_row = block_off + block.len(); // name just under the word
-        let center = bw.saturating_sub(m.label.chars().count()) / 2;
-        let name_indent = center + center / 2; // center-right
-        let n = total.max(name_row + 1);
-        for r in 0..n {
-            let (lraw, lcol) = if r >= block_off && r < block_off + block.len() {
-                (block[r - block_off].0.clone(), block[r - block_off].1)
-            } else if r == name_row {
-                (format!("{}{}", " ".repeat(name_indent), m.label), RED_DIM)
-            } else {
-                (String::new(), FG)
-            };
-            let ltxt = format!("{:<w$}", lraw, w = bw);
-            let (rtxt, rcol) = if r >= skull_off && r < skull_off + st {
-                (skull[r - skull_off].to_string(), logo_color(r - skull_off, st))
-            } else {
-                (String::new(), FG)
-            };
-            lines.push(Line::from(vec![
-                Span::styled(format!("  {ltxt}"), Style::default().fg(lcol).add_modifier(Modifier::BOLD)),
-                Span::styled(gap.to_string(), Style::default()),
-                Span::styled(rtxt, Style::default().fg(rcol).add_modifier(Modifier::BOLD)),
-            ]));
-        }
-    } else {
         for msg in &app.msgs {
             if msg.text.is_empty() {
                 continue;
@@ -616,6 +623,7 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
             lines.push(Line::from(""));
         }
     }
+
     // viewport: follow the bottom unless the user scrolled up (app.scroll_top)
     let total = lines.len();
     app.chat_view.set((total, h));
