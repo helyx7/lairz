@@ -22,7 +22,7 @@ jobs:
           - ubuntu:24.04
           - opensuse/tumbleweed
     env:
-      ZOKO_ALLOW_ROOT: "1"
+      LAIRZ_ALLOW_ROOT: "1"
     steps:
       - name: base tools
         run: |
@@ -36,8 +36,8 @@ jobs:
         run: ./install.sh --prefix /usr/local/bin
       - name: smoke test
         run: |
-          zoko --version
-          test "$(zoko --version)" = "zoko $(cat VERSION)"
+          lairz --version
+          test "$(lairz --version)" = "lairz $(cat VERSION)"
 
   nix:
     runs-on: ubuntu-latest
@@ -47,8 +47,8 @@ jobs:
       - name: nix build
         run: |
           nix build -L
-          ./result/bin/zoko --version
-          test "$(./result/bin/zoko --version)" = "zoko $(cat VERSION)"
+          ./result/bin/lairz --version
+          test "$(./result/bin/lairz --version)" = "lairz $(cat VERSION)"
 
   test:
     runs-on: ubuntu-latest

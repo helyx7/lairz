@@ -10,5 +10,5 @@ semver="${new%.*}"   # cargo only accepts 3 levels
 echo "$new" > VERSION
 sed -i "0,/^version = \".*\"/s//version = \"$semver\"/" Cargo.toml
 sed -i -e "s/version-$old-/version-$new-/" -e "s/· v$old\$/· v$new/" README.md
-cargo update -p zoko57 --offline >/dev/null 2>&1 || cargo generate-lockfile --offline >/dev/null 2>&1 || true
+cargo update -p lairz --offline >/dev/null 2>&1 || cargo generate-lockfile --offline >/dev/null 2>&1 || true
 echo "v$old -> v$new"

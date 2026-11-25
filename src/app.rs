@@ -74,7 +74,7 @@ pub struct App {
     /// newer version found on origin
     pub update_avail: Option<String>,
     pub update_popup: bool,
-    /// user accepted: leave the TUI, run `zoko update`, restart
+    /// user accepted: leave the TUI, run `lairz update`, restart
     pub do_update: bool,
     // --- mouse selection (transcript coords: line index, display column) ---
     pub sel: Option<Sel>,
@@ -629,7 +629,7 @@ impl App {
                 let up = self.running.get(self.chat_model).copied().unwrap_or(false);
                 let turns = self.msgs.iter().filter(|x| x.role == Role::User).count();
                 let t = format!(
-                    "model: {} ({}, :{}, server {})\nchat: {} messages sent\nsettings: effort {} · temp {:.2} · ctx {} · threads {}\nzoko v{}",
+                    "model: {} ({}, :{}, server {})\nchat: {} messages sent\nsettings: effort {} · temp {:.2} · ctx {} · threads {}\nlairz v{}",
                     m.label,
                     m.backend.tag(),
                     m.port,
@@ -669,7 +669,7 @@ impl App {
     /// Chat as Markdown (user + assistant turns only).
     pub fn transcript_md(&self) -> String {
         let label = &self.models[self.chat_model].label;
-        let mut out = format!("# Zoko57 chat — {label}\n");
+        let mut out = format!("# LairZ chat — {label}\n");
         for m in &self.msgs {
             if m.text.is_empty() {
                 continue;
@@ -684,7 +684,7 @@ impl App {
     }
 
     /// Write the transcript to `arg` (or a timestamped file under
-    /// ~/.local/share/zoko57/exports). Returns the path written.
+    /// ~/.local/share/lairz/exports). Returns the path written.
     fn export(&self, arg: &str) -> Result<String, String> {
         if self.last_user_idx().is_none() {
             return Err("nothing to export yet".into());
@@ -1265,7 +1265,7 @@ mod tests {
         assert!(a.last_answer().is_none());
         turn(&mut a, "hello", "world");
         assert_eq!(a.last_answer().as_deref(), Some("world"));
-        let p = std::env::temp_dir().join(format!("zoko-export-{}.md", std::process::id()));
+        let p = std::env::temp_dir().join(format!("lairz-export-{}.md", std::process::id()));
         a.chat_command(&format!("/export {}", p.display()));
         let md = std::fs::read_to_string(&p).unwrap();
         assert!(md.contains("## You\n\nhello") && md.contains("## Test Model\n\nworld"));

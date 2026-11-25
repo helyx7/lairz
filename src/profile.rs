@@ -79,6 +79,16 @@ impl Default for Profile {
 }
 
 impl Profile {
+    /// Look of a brand-new install: LAIRZ logo, skull, blood red.
+    pub fn fresh() -> Profile {
+        Profile {
+            name: "LAIRZ".into(),
+            title: "LAIRZ".into(),
+            title_white: 1,
+            ..Profile::classic()
+        }
+    }
+
     /// The original Zoko57 look.
     pub fn classic() -> Profile {
         Profile {
@@ -249,17 +259,21 @@ pub fn delete(slug: &str) -> Result<(), String> {
     std::fs::remove_dir_all(&d).map_err(|e| e.to_string())
 }
 
-/// First run of the profiles version: turn the old single setup
-/// (config.toml + models.toml) into a "zoko57" profile with the classic look.
-/// Old files are left untouched. Returns the active slug.
+/// Make sure a profile exists. The old single setup (config.toml +
+/// models.toml from Zoko57) becomes a "zoko57" profile with the classic
+/// look; a brand-new install gets a "lairz" profile. Old files are left
+/// untouched. Returns the active slug.
 pub fn ensure(cfg: &Config) -> String {
     let all = list();
     if all.is_empty() {
-        let mut p = Profile::classic();
+        let legacy = crate::model::legacy_path();
+        let (slug, mut p) = if legacy.is_file() {
+            ("zoko57".to_string(), Profile::classic())
+        } else {
+            ("lairz".to_string(), Profile::fresh())
+        };
         p.settings = Settings::from_cfg(cfg);
-        let slug = "zoko57".to_string();
         if save(&slug, &p).is_ok() {
-            let legacy = crate::model::legacy_path();
             if legacy.is_file() {
                 let _ = std::fs::copy(&legacy, models_path(&slug));
             } else {
@@ -304,6 +318,15 @@ mod tests {
     }
 
     #[test]
+    fn fresh_install_gets_lairz() {
+        crate::paths::use_test_root("fresh");
+        let slug = ensure(&Config::default());
+        assert_eq!(slug, "lairz");
+        let p = load(&slug).unwrap();
+        assert_eq!((p.name.as_str(), p.title.as_str(), p.title_white), ("LAIRZ", "LAIRZ", 1));
+    }
+
+    #[test]
     fn titles() {
         assert_eq!(Profile::title_for("my lair 9"), "MYLAIR9");
     }
@@ -313,8 +336,13 @@ mod tests {
         let tmp = crate::paths::use_test_root("profile");
         let mut cfg = Config::default();
         cfg.effort = "high".into();
+        // upgrade from Zoko57: the old models.toml means "classic" profile
+        std::fs::create_dir_all(crate::paths::config_dir()).unwrap();
+        std::fs::write(crate::model::legacy_path(), "[[model]]\nname = \"a\"\nlabel = \"A\"\npath = \"/x\"\n").unwrap();
         let first = ensure(&cfg);
         assert_eq!(first, "zoko57");
+        assert_eq!(load(&first).unwrap().title, "Z0K057");
+        assert_eq!(crate::model::check(&models_path(&first)), Ok(1));
         assert_eq!(load(&first).unwrap().settings.effort, "high");
         assert!(models_path(&first).is_file());
 

@@ -1,27 +1,28 @@
-<h1 align="center">Zoko57</h1>
+<h1 align="center">LairZ</h1>
 
 <pre align="center">
-███████  ██████  ██  ██  ██████  ███████ ███████
-    ██   ██    ██ ██ ██  ██    ██ ██          ██
-   ██    ██    ██ ████   ██    ██ ███████    ██
-  ██     ██    ██ ██ ██  ██    ██      ██   ██
-███████  ██████  ██  ██  ██████  ███████   ██
-▀▀▀▀▀▀▀  ▀▀▀▀▀▀  ▀▀  ▀▀  ▀▀▀▀▀▀  ▀▀▀▀▀▀▀   ▀▀
+█      ██   ███  ███   ████
+█     █  █   █   █  █    ██
+█     ████   █   ███    ██
+████  █  █  ███  █  █  ████
+▀▀▀▀  ▀  ▀  ▀▀▀  ▀  ▀  ▀▀▀▀
 </pre>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-0.10.0.0-ee2c2c">
+  <img alt="version" src="https://img.shields.io/badge/version-1.0.0.0-ee2c2c">
   <img alt="rust" src="https://img.shields.io/badge/rust-%E2%89%A51.88-ee2c2c?logo=rust&logoColor=white">
   <img alt="tui" src="https://img.shields.io/badge/TUI-ratatui-8c1818">
   <img alt="platform" src="https://img.shields.io/badge/linux-CachyOS%20%C2%B7%20Arch%20%C2%B7%20Fedora%20%C2%B7%20Debian%20%C2%B7%20NixOS-111111?logo=linux&logoColor=white">
   <img alt="private" src="https://img.shields.io/badge/private-%E2%97%8F-111111">
 </p>
 
-<p align="center"><b>Personal local-AI model manager.</b><br>
-Fast Rust TUI · red 3D logo · no backgrounds · chat, server control and live GPU stats in one screen.</p>
+<p align="center"><b>Your own local-AI lair.</b><br>
+Fast Rust TUI to chat with local models, control their servers and watch the GPU —<br>
+with <b>your</b> name as a block logo, your gradient theme and your art. Up to 3 profiles.</p>
 
 <p align="center">
   <a href="#install">Install</a> ·
+  <a href="#setup--profiles">Setup &amp; profiles</a> ·
   <a href="#usage">Usage</a> ·
   <a href="#chat">Chat</a> ·
   <a href="#keys">Keys</a> ·
@@ -29,6 +30,8 @@ Fast Rust TUI · red 3D logo · no backgrounds · chat, server control and live 
   <a href="#updating">Updating</a> ·
   <a href="#versioning">Versioning</a>
 </p>
+
+The author's own profile (ZOKO57, Blood theme, skull):
 
 ```text
   ████  ████  █ █  ████     ████  ████
@@ -68,9 +71,9 @@ Fast Rust TUI · red 3D logo · no backgrounds · chat, server control and live 
 Needs `git`, a C compiler and Rust ≥ 1.88. The installer handles all of it.
 
 ```sh
-git clone git@github-helyx7:helyx7/zoko57.git ~/tools/zoko57   # private repo: use your SSH alias / key
-cd ~/tools/zoko57
-./install.sh            # installs deps, builds, puts `zoko` in ~/.local/bin
+git clone git@github.com:helyx7/lairz.git ~/tools/lairz   # private repo: needs access (SSH key)
+cd ~/tools/lairz
+./install.sh            # installs deps, builds, puts `lairz` in ~/.local/bin
 ```
 
 | distro | what `install.sh` does |
@@ -88,24 +91,24 @@ Options: `--dry-run` (show, change nothing) · `--no-deps` · `--prefix DIR` · 
 ### NixOS / Nix
 
 ```sh
-nix run git+ssh://git@github.com/helyx7/zoko57              # try it
-nix profile install git+ssh://git@github.com/helyx7/zoko57  # install
+nix run git+ssh://git@github.com/helyx7/lairz              # try it
+nix profile install git+ssh://git@github.com/helyx7/lairz  # install
 nix develop                                                 # dev shell (cargo, rustc, clippy, rust-analyzer)
 ```
 
 As a flake input (NixOS config or home-manager):
 
 ```nix
-inputs.zoko57.url = "git+ssh://git@github.com/helyx7/zoko57";
+inputs.lairz.url = "git+ssh://git@github.com/helyx7/lairz";
 # ...
-environment.systemPackages = [ inputs.zoko57.packages.${pkgs.system}.default ];
+environment.systemPackages = [ inputs.lairz.packages.${pkgs.system}.default ];
 ```
 
 ### Manual
 
 ```sh
 cargo build --release --locked
-install -m 755 target/release/zoko ~/.local/bin/zoko
+install -m 755 target/release/lairz ~/.local/bin/lairz
 ```
 
 CI runs `install.sh` on Arch, Fedora, Debian, Ubuntu and openSUSE containers, plus a Nix build, on every push.
@@ -113,12 +116,21 @@ CI runs `install.sh` on Arch, Fedora, Debian, Ubuntu and openSUSE containers, pl
 ## Usage
 
 ```sh
-zoko            # launch the TUI
-zoko update     # git pull + cargo build --release + reinstall
-zoko version    # installed version
+lairz           # launch the TUI (first start: setup wizard)
+lairz setup     # run the setup again
+lairz update    # git pull + cargo build --release + reinstall
+lairz version   # installed version
 ```
 
-On this machine `z0k0` (zsh function in `~/.config/zsh/aliases.zsh`) starts the llama.cpp servers, then runs `zoko`.
+Setup also creates your own launch command (e.g. `lair`), so you can start it with whatever name you like.
+
+### Upgrading from Zoko57
+
+Run `./install.sh` once in the new checkout. Your setup is kept exactly:
+
+- `~/.config/zoko57` is copied to `~/.config/lairz` on first start (the old folder stays), and becomes the **zoko57** profile (ZOKO57 logo, Blood, skull, your models and settings) — no wizard.
+- The old `~/.local/bin/zoko` binary becomes a link to `lairz`, so `zoko` and shell functions that call it (like `z0k0`) keep working.
+- `ZOKO_SRC` / `ZOKO_BIN` still work (new names: `LAIRZ_SRC` / `LAIRZ_BIN`).
 
 ## Chat
 
@@ -135,7 +147,7 @@ Type `/` and a **command popup** opens above the input (like opencode / Claude C
 | `/copy` | copy the last answer |
 | `/retry` | ask the last question again |
 | `/undo` | remove the last exchange |
-| `/export [file]` (`/save`) | save the chat as Markdown (default `~/.local/share/zoko57/exports/chat-<UTC time>.md`) |
+| `/export [file]` (`/save`) | save the chat as Markdown (default `~/.local/share/lairz/exports/chat-<UTC time>.md`) |
 | `/status` | model, port, server up/down, settings, version |
 | `/settings` (`/set`, `/config`) | settings popup |
 | `/effort [low\|medium\|high]` | reasoning effort (no arg: popup) |
@@ -182,7 +194,7 @@ The logo and model name always open the transcript: scroll up (or `Home`) to see
 
 ## Setup & profiles
 
-**First start** opens a setup wizard (run it again any time with `zoko setup`):
+**First start** opens a setup wizard (run it again any time with `lairz setup`):
 
 1. **Name** — the word for your block logo (max 10: letters, digits, space `- _ . ! ? + &`), generated live in the same block style as ZOKO57.
 2. **Theme** — 13 gradient palettes (Blood, Ember, Gold, Sunset, Sakura, Synthwave, Violet, Ocean, Ice, Aurora, Matrix, Toxic, Mono) or a custom `#top → #bottom` gradient. The whole UI is tinted from it.
@@ -206,7 +218,7 @@ An install from before profiles keeps its look and becomes the **zoko57** profil
 
 ## Configuration
 
-Everything lives in `~/.config/zoko57/` (`$XDG_CONFIG_HOME/zoko57`).
+Everything lives in `~/.config/lairz/` (`$XDG_CONFIG_HOME/lairz`).
 
 **`config.toml`** — global settings: `profile` (active), `alias`, `scroll_lines`, `update_check`, `skip_version` (+ a copy of the active profile's chat settings).
 
@@ -234,14 +246,14 @@ The last model you launched is preselected next time.
 
 | variable | default | used by |
 |----------|---------|---------|
-| `ZOKO_SRC` | build dir, then `~/tools/zoko57` | `zoko update`, update check |
-| `ZOKO_BIN` | `~/.local/bin/zoko` | `zoko update` install target |
+| `LAIRZ_SRC` (or `ZOKO_SRC`) | build dir, then `~/tools/lairz`, `~/tools/zoko57` | `lairz update`, update check |
+| `LAIRZ_BIN` | `~/.local/bin/lairz` | `lairz update` install target |
 
 ## Updating
 
-`zoko update` pulls, rebuilds and reinstalls, then prints the new version.
+`lairz update` pulls, rebuilds and reinstalls, then prints the new version.
 
-On start, Zoko57 also runs a quiet `git fetch` of its source checkout (background, no prompts, 5 s SSH timeout) and compares `origin/main:VERSION` with the running version. If newer, a popup offers:
+On start, LairZ also runs a quiet `git fetch` of its source checkout (background, no prompts, 5 s SSH timeout) and compares `origin/main:VERSION` with the running version. If newer, a popup offers:
 
 - `u` / `⏎` — update now (pull, build, reinstall, restart)
 - `n` — skip this version
@@ -278,7 +290,7 @@ Runtime extras (optional): a `llama-server` per model for chat, `nvidia-smi` for
 
 ```
 src/
-  main.rs      terminal setup, event loop, keys, zoko update
+  main.rs      terminal setup, event loop, keys, lairz update
   app.rs       state, screens, chat, scrolling, history
   ui.rs        ratatui rendering (logo, menu, settings, stats, chat, popups)
   update.rs    source checkout lookup + background update check
@@ -291,7 +303,7 @@ src/
   clipboard.rs OSC 52 + wl-copy/xclip/xsel copy (no extra crates)
   stream.rs    streaming chat worker (OpenAI API)
   chat.rs      plain-terminal header (transformers path)
-  config.rs    ~/.config/zoko57/config.toml
+  config.rs    ~/.config/lairz/config.toml (global settings)
   model.rs     model registry (models.toml)
   stats.rs     nvidia-smi / server / size probes
   backend.rs   build the chat command per backend
