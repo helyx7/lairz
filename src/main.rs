@@ -109,7 +109,10 @@ fn install_dest() -> std::path::PathBuf {
 fn cmd_update() -> io::Result<()> {
     use std::process::Command;
     let repo = update::src_dir().ok_or_else(|| {
-        io::Error::other("zoko source checkout not found (set ZOKO_SRC=/path/to/zoko57)")
+        io::Error::other(
+            "zoko source checkout not found. Installed with Nix? run `nix profile upgrade zoko57`. \
+             Otherwise set ZOKO_SRC=/path/to/zoko57",
+        )
     })?;
     let dest = install_dest();
     if let Some(dir) = dest.parent() {

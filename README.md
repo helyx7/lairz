@@ -10,73 +10,162 @@
 </pre>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-0.6.0.0-ee2c2c">
-  <img alt="rust" src="https://img.shields.io/badge/rust-1.100-ee2c2c?logo=rust&logoColor=white">
+  <img alt="version" src="https://img.shields.io/badge/version-0.6.1.0-ee2c2c">
+  <img alt="rust" src="https://img.shields.io/badge/rust-%E2%89%A51.88-ee2c2c?logo=rust&logoColor=white">
   <img alt="tui" src="https://img.shields.io/badge/TUI-ratatui-8c1818">
-  <img alt="platform" src="https://img.shields.io/badge/platform-Linux-111111?logo=linux&logoColor=white">
-  <img alt="license" src="https://img.shields.io/badge/private-%E2%97%8F-111111">
+  <img alt="platform" src="https://img.shields.io/badge/linux-CachyOS%20%C2%B7%20Arch%20%C2%B7%20Fedora%20%C2%B7%20Debian%20%C2%B7%20NixOS-111111?logo=linux&logoColor=white">
+  <img alt="private" src="https://img.shields.io/badge/private-%E2%97%8F-111111">
 </p>
 
-Personal local-AI model manager. Fast Rust TUI (ratatui). 3D red logo, no background. Private.
+<p align="center"><b>Personal local-AI model manager.</b><br>
+Fast Rust TUI · red 3D logo · no backgrounds · chat, server control and live GPU stats in one screen.</p>
 
-Launch with `z0k0` (or `zoko`): a full-screen menu to chat with local models, tune settings, and watch live stats.
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#usage">Usage</a> ·
+  <a href="#chat">Chat</a> ·
+  <a href="#keys">Keys</a> ·
+  <a href="#configuration">Config</a> ·
+  <a href="#updating">Updating</a> ·
+  <a href="#versioning">Versioning</a>
+</p>
+
+```text
+  ████  ████  █ █  ████     ████  ████
+    ██  █  █  ██   █  █     ██      ██
+   ██   █  █  █ █  █  █       ██   ██
+  ████  ████  █ █  ████     ███    ██
+  ▀▀▀▀  ▀▀▀▀  ▀ ▀  ▀▀▀▀     ▀▀▀    ▀▀
+  Z0K057  ·  local AI model manager  ·  v0.6.1.0
+
+   ▌ 1 ● Qwen3.6 35B-A3B abliterated 20.2 GB   :8081 llama.cpp
+     2 ● Qwen3.5 4B uncensored       2.5 GB    :8080 llama.cpp
+     3 ○ Inkling-2-Mini (base)       18.8 GB   :8090 transformers
+         ⚠ custom arch inkling2_loop; needs vendor code, may not load
+
+     ✦ settings
+     ▣ stats
+     ⏻ quit
+```
+
+---
 
 ## Features
 
-- **Menu** — live `●`/`○` per model (server up/down) with port + real on-disk size; `⏎` to chat. Arrow keys / `j`/`k`.
-- **Server control** — `x` start/stop the selected model's server, `R` restart (systemd `--user` units). Status refreshes on a timer.
-- **VRAM-safe chat** — if a model's server is running when you open its chat, Zoko57 stops it first (8 GB GPU can't hold the model twice), then restarts it on return.
-- **Settings** — effort (low/medium/high), context, threads, temperature, reasoning, color, wheel scroll speed. `◂`/`▸` to change; saved to `~/.config/zoko57/config.toml`.
-- **Stats** — live GPU + VRAM/util/temp (nvidia-smi), running llama.cpp servers, model presence + size.
-- **Fast** — sizes read from fs metadata once at start (no `du`); only GPU/server probes run live.
-- **Two backends**:
-  - `llama.cpp` — Qwen3.6 35B-A3B, Qwen3.5 4B. Auto-fit to 8 GB VRAM.
-  - `transformers` — Inkling-2-Mini (base). Custom `inkling2_loop` arch; see note below.
+- **Menu** — live `●`/`○` per model (server up/down), port, real on-disk size. `⏎` or `1`–`9` to chat.
+- **Full-screen chat** — streams from the model's llama.cpp server (OpenAI API). Scrollable transcript with auto-follow, input history, safe multi-line paste, slash commands.
+- **Server control** — `x` start/stop, `R` restart (systemd `--user` units).
+- **Settings** — effort, context, threads, temperature, reasoning, color, wheel scroll speed, update check. Screen + in-chat popup.
+- **Stats** — GPU VRAM/util/temp (nvidia-smi), running servers, model presence + size.
+- **Popups** — keys (`F1`), settings (`/settings`), update available (on start).
+- **Fast** — sizes read once from fs metadata; only GPU/server probes run live.
+- **Two backends** — `llama.cpp` (GGUF) and `transformers` (see [Models](#models)).
 
-## Build & install
+## Install
+
+Needs `git`, a C compiler and Rust ≥ 1.88. The installer handles all of it.
 
 ```sh
+git clone git@github-helyx7:helyx7/zoko57.git ~/tools/zoko57   # private repo: use your SSH alias / key
 cd ~/tools/zoko57
-cargo build --release
+./install.sh            # installs deps, builds, puts `zoko` in ~/.local/bin
+```
+
+| distro | what `install.sh` does |
+|--------|------------------------|
+| **CachyOS** · Arch · Manjaro · EndeavourOS | `pacman -S --needed rust git base-devel` |
+| **Fedora** · RHEL · Rocky · Alma · Nobara | `dnf install rust cargo git gcc` |
+| Debian · Ubuntu · Mint · Pop!_OS | `apt-get install git build-essential curl`, Rust via **rustup** (distro Rust is too old) |
+| openSUSE | `zypper install rust cargo git gcc` |
+| Void · Alpine · Gentoo | native package manager |
+| **NixOS** | use the flake (below) |
+| anything else | Rust via rustup, you provide git + a C compiler |
+
+Options: `--dry-run` (show, change nothing) · `--no-deps` · `--prefix DIR` · `--src DIR`. Run `./install.sh --help`.
+
+### NixOS / Nix
+
+```sh
+nix run git+ssh://git@github.com/helyx7/zoko57              # try it
+nix profile install git+ssh://git@github.com/helyx7/zoko57  # install
+nix develop                                                 # dev shell (cargo, rustc, clippy, rust-analyzer)
+```
+
+As a flake input (NixOS config or home-manager):
+
+```nix
+inputs.zoko57.url = "git+ssh://git@github.com/helyx7/zoko57";
+# ...
+environment.systemPackages = [ inputs.zoko57.packages.${pkgs.system}.default ];
+```
+
+### Manual
+
+```sh
+cargo build --release --locked
 install -m 755 target/release/zoko ~/.local/bin/zoko
 ```
 
-A `z0k0` shell function (in `~/.config/zsh/aliases.zsh`) ensures the llama.cpp servers are up, then launches the TUI.
+CI runs `install.sh` on Arch, Fedora, Debian, Ubuntu and openSUSE containers, plus a Nix build, on every push.
+
+## Usage
+
+```sh
+zoko            # launch the TUI
+zoko update     # git pull + cargo build --release + reinstall
+zoko version    # installed version
+```
+
+On this machine `z0k0` (zsh function in `~/.config/zsh/aliases.zsh`) starts the llama.cpp servers, then runs `zoko`.
 
 ## Chat
 
-Selecting a llama.cpp model opens a **full-screen in-TUI chat** (no drop to a plain terminal). It streams from the model's running server over the OpenAI API. Slash commands:
+Selecting a llama.cpp model opens a **full-screen in-TUI chat**. It streams from the model's running server over the OpenAI API. The welcome screen shows the logo (`src/logo.txt`) with the model name under it.
 
 | command | action |
 |---------|--------|
 | `/help`, `/command` | list commands |
-| `/keys` | keys popup (also `F1` anywhere, `?` in the menu) |
+| `/keys` | keys popup |
 | `/clear` | clear the conversation |
-| `/effort <low\|medium\|high>` | set reasoning effort |
+| `/settings`, `/set` | settings popup |
+| `/effort <low\|medium\|high>` | set reasoning effort (no arg: popup) |
 | `/model <n\|name>` | switch model |
 | `/skills` | (stub) |
 | `/exit`, `esc` | back to menu |
 
-### Scrolling
+**Scrolling** works like opencode / Claude Code: the transcript follows new tokens; scroll up and it stays put while the model keeps writing. A `↓ N more lines · End to jump` hint sits on the input box and a thin scrollbar on the right.
 
-The transcript follows new tokens automatically. Scroll up and it stays put while the model keeps writing; a `↓ N more lines · End to jump` hint appears on the input box.
+Mouse capture is on, so hold `Shift` while dragging to select text (kitty and most terminals).
 
-| key | action |
-|-----|--------|
-| mouse wheel | scroll 3 lines |
-| `PgUp` / `PgDn` | scroll a page |
-| `Shift-↑` / `Shift-↓` | scroll a line |
-| `Home` / `End` | top / back to bottom (follow) |
+## Keys
 
-Input: `↑`/`↓` recall previous messages, `Ctrl-U` clears the line. Pasting multi-line text inserts it as one line (it never sends early).
+| where | key | action |
+|-------|-----|--------|
+| menu | `↑↓` / `j k` | move |
+| | `⏎` / `1`–`9` | open chat |
+| | `x` / `R` | start-stop / restart server |
+| | `s` / `t` | settings / stats |
+| | `?` | keys popup |
+| | `U` | update popup (when an update exists) |
+| | `q` | quit |
+| chat | `⏎` | send |
+| | `↑` / `↓` | previous / next sent message |
+| | `Ctrl-U` | clear input |
+| | mouse wheel | scroll (lines per tick in settings) |
+| | `PgUp` / `PgDn` | scroll a page |
+| | `Shift-↑` / `Shift-↓` | scroll a line |
+| | `Home` / `End` | top / back to bottom (follow) |
+| | `esc` | back to menu |
+| anywhere | `F1` | keys popup |
+| | `Ctrl-C` | quit |
 
-Mouse capture is on, so hold `Shift` while dragging to select text in kitty and most terminals.
+## Configuration
 
-`Ctrl-C` quits. The launch screen shows the logo (`src/logo.txt`) with the model name under it.
+Everything lives in `~/.config/zoko57/` (`$XDG_CONFIG_HOME/zoko57`).
 
-## Customize models
+**`config.toml`** — settings (edited from the UI): `effort`, `ctx`, `threads`, `temp`, `reasoning`, `color`, `scroll_lines`, `update_check`, `skip_version`, `last_model`.
 
-Models are loaded from `~/.config/zoko57/models.toml` (written with the built-in defaults on first run). Add or edit entries — no recompile:
+**`models.toml`** — written with the built-in defaults on first run. Add or edit entries, no recompile:
 
 ```toml
 [[model]]
@@ -92,59 +181,71 @@ unit    = "my-model.service"        # optional systemd --user unit for start/sto
 note    = ""                        # optional warning line
 ```
 
-Number keys `1`–`9` launch a model directly. The last model you launched is preselected next time (`last_model` in `config.toml`).
+The last model you launched is preselected next time.
 
-### Update popup
+**Environment**
 
-On start Zoko57 quietly runs `git fetch` on its source checkout (background, no prompts, 5 s SSH timeout) and compares `origin/main:VERSION` with the running version. If newer, a popup offers:
+| variable | default | used by |
+|----------|---------|---------|
+| `ZOKO_SRC` | build dir, then `~/tools/zoko57` | `zoko update`, update check |
+| `ZOKO_BIN` | `~/.local/bin/zoko` | `zoko update` install target |
+
+## Updating
+
+`zoko update` pulls, rebuilds and reinstalls, then prints the new version.
+
+On start, Zoko57 also runs a quiet `git fetch` of its source checkout (background, no prompts, 5 s SSH timeout) and compares `origin/main:VERSION` with the running version. If newer, a popup offers:
 
 - `u` / `⏎` — update now (pull, build, reinstall, restart)
 - `n` — skip this version
 - `esc` — later (`U` in the menu reopens it; the subtitle shows `↑ vX available`)
 
-Turn it off with **update check → off** in settings. It uses your own git/SSH access, so it works with the private repo.
+Turn it off with **update check → off** in settings. It uses your own git/SSH access, so it works with the private repo. Nix installs have no checkout and skip it (`nix profile upgrade` instead).
 
 ## Versioning
 
-Four levels: `MAJOR.FEATURE.CHANGE.FIX` (stored in `VERSION`; `Cargo.toml` keeps the first three for semver).
+Four levels: `MAJOR.FEATURE.CHANGE.FIX`, stored in `VERSION` (`Cargo.toml` keeps the first three for semver).
 
-- `FIX` (0.0.0.1) — tiny fix or polish
-- `CHANGE` (0.0.1.0) — normal change
-- `FEATURE` (0.1.0.0) — new feature
-- `MAJOR` (1.0.0.0) — big redesign
+| bump | when | example |
+|------|------|---------|
+| `FIX` | tiny fix or polish | `0.6.0.0 → 0.6.0.1` |
+| `CHANGE` | normal change | `0.6.0.0 → 0.6.1.0` |
+| `FEATURE` | new feature | `0.6.0.0 → 0.7.0.0` |
+| `MAJOR` | big redesign | `0.6.0.0 → 1.0.0.0` |
 
-Bump with `scripts/bump.sh 0.5.8.1` (updates `VERSION`, `Cargo.toml`, `Cargo.lock`, README badge).
-
-## Update
-
-```sh
-zoko update      # git pull + cargo build --release + reinstall, prints new version
-zoko version     # show installed version
-```
-
-The installed version advances with each update; the running version shows in the TUI subtitle.
+`scripts/bump.sh 0.6.0.1` updates `VERSION`, `Cargo.toml`, `Cargo.lock` and the README badge. One clear commit per version, with a *Potential issues* note in the body.
 
 ## Models
 
 | model | backend | runs? |
 |-------|---------|-------|
-| Qwen3.6 35B-A3B abliterated | llama.cpp | yes (auto-fit) |
+| Qwen3.6 35B-A3B abliterated | llama.cpp | yes (auto-fit to 8 GB VRAM) |
 | Qwen3.5 4B uncensored | llama.cpp | yes |
 | Inkling-2-Mini (base) | transformers | **maybe not** |
 
 **Inkling note:** the base uses a custom Thinking Machines architecture (`inkling2_loop`) and a custom quant (`inkling2`). llama.cpp cannot convert or load it, and stock transformers has no modeling code for it (none ships in the model folder). The manager will *attempt* a transformers load and report clearly if it cannot — running it needs the vendor's own inference package.
 
+Runtime extras (optional): a `llama-server` per model for chat, `nvidia-smi` for GPU stats, systemd user units for start/stop.
+
 ## Layout
 
 ```
 src/
-  main.rs      terminal setup, event loop, backend suspend/resume
-  app.rs       state + screens
-  ui.rs        ratatui rendering (logo, menu, settings, stats)
+  main.rs      terminal setup, event loop, keys, zoko update
+  app.rs       state, screens, chat, scrolling, history
+  ui.rs        ratatui rendering (logo, menu, settings, stats, chat, popups)
+  update.rs    source checkout lookup + background update check
+  stream.rs    streaming chat worker (OpenAI API)
+  chat.rs      plain-terminal header (transformers path)
   config.rs    ~/.config/zoko57/config.toml
-  model.rs     model registry
+  model.rs     model registry (models.toml)
   stats.rs     nvidia-smi / server / size probes
   backend.rs   build the chat command per backend
+  logo.txt     chat welcome art
 scripts/
   inkling_chat.py   transformers chat backend
+  bump.sh           4-level version bump
+install.sh     multi-distro installer
+flake.nix      Nix package, app and dev shell
+VERSION        MAJOR.FEATURE.CHANGE.FIX
 ```
