@@ -18,6 +18,10 @@ pub struct Config {
     pub last_model: String,
     /// chat: lines moved per mouse-wheel tick (1-10)
     pub scroll_lines: u32,
+    /// check the source repo for a newer version on start: on | off
+    pub update_check: String,
+    /// version the user chose to skip in the update popup
+    pub skip_version: String,
 }
 
 impl Default for Config {
@@ -31,6 +35,8 @@ impl Default for Config {
             color: "on".into(),
             last_model: String::new(),
             scroll_lines: 3,
+            update_check: "on".into(),
+            skip_version: String::new(),
         }
     }
 }

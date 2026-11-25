@@ -10,7 +10,7 @@
 </pre>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-0.5.9.0-ee2c2c">
+  <img alt="version" src="https://img.shields.io/badge/version-0.6.0.0-ee2c2c">
   <img alt="rust" src="https://img.shields.io/badge/rust-1.100-ee2c2c?logo=rust&logoColor=white">
   <img alt="tui" src="https://img.shields.io/badge/TUI-ratatui-8c1818">
   <img alt="platform" src="https://img.shields.io/badge/platform-Linux-111111?logo=linux&logoColor=white">
@@ -93,6 +93,16 @@ note    = ""                        # optional warning line
 ```
 
 Number keys `1`–`9` launch a model directly. The last model you launched is preselected next time (`last_model` in `config.toml`).
+
+### Update popup
+
+On start Zoko57 quietly runs `git fetch` on its source checkout (background, no prompts, 5 s SSH timeout) and compares `origin/main:VERSION` with the running version. If newer, a popup offers:
+
+- `u` / `⏎` — update now (pull, build, reinstall, restart)
+- `n` — skip this version
+- `esc` — later (`U` in the menu reopens it; the subtitle shows `↑ vX available`)
+
+Turn it off with **update check → off** in settings. It uses your own git/SSH access, so it works with the private repo.
 
 ## Versioning
 

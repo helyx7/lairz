@@ -65,6 +65,13 @@ pub struct App {
     pub history: Vec<String>,
     /// position while browsing history; None = editing a fresh line
     pub hist_idx: Option<usize>,
+    // --- update check ---
+    pub update_rx: Option<Receiver<String>>,
+    /// newer version found on origin
+    pub update_avail: Option<String>,
+    pub update_popup: bool,
+    /// user accepted: leave the TUI, run `zoko update`, restart
+    pub do_update: bool,
 }
 
 pub const PLACEHOLDERS: &[&str] = &[
@@ -76,7 +83,7 @@ pub const PLACEHOLDERS: &[&str] = &[
     "/clear to reset chat",
 ];
 
-pub const SETTINGS_FIELDS: usize = 7;
+pub const SETTINGS_FIELDS: usize = 8;
 
 impl App {
     pub fn new() -> Self {
@@ -119,7 +126,14 @@ impl App {
             help_open: false,
             history: Vec::new(),
             hist_idx: None,
+            update_rx: None,
+            update_avail: None,
+            update_popup: false,
+            do_update: false,
         };
+        if app.cfg.update_check != "off" {
+            app.update_rx = Some(crate::update::spawn_check());
+        }
         // preselect the last-used model
         if !app.cfg.last_model.is_empty() {
             if let Some(i) = app.models.iter().position(|m| m.name == app.cfg.last_model) {
@@ -299,6 +313,17 @@ impl App {
     fn sys(&mut self, text: String) {
         self.msgs.push(Msg { role: Role::System, text });
         self.scroll_top = None; // show the new system line
+    }
+
+    /// Pick up the background update-check result (once).
+    pub fn poll_update(&mut self) {
+        let Some(rx) = &self.update_rx else { return };
+        if let Ok(v) = rx.try_recv() {
+            self.update_rx = None;
+            // popup only if not skipped; the menu still shows a hint
+            self.update_popup = self.cfg.skip_version != v;
+            self.update_avail = Some(v);
+        }
     }
 
     // --- input history ---
@@ -513,6 +538,7 @@ impl App {
                 let v = self.cfg.scroll_lines as i64 + dir as i64;
                 self.cfg.scroll_lines = v.clamp(1, 10) as u32;
             }
+            7 => cycle(&mut self.cfg.update_check, &["on", "off"], dir),
             _ => {}
         }
         self.cfg.save();
