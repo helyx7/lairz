@@ -545,7 +545,7 @@ impl App {
         match self.models[idx].backend {
             Backend::LlamaCpp => self.enter_chat(idx),
             // Transformers backend runs its own process outside the TUI
-            Backend::Transformers => self.launch = Some(idx),
+            Backend::Transformers | Backend::Vllm => self.launch = Some(idx),
         }
     }
 

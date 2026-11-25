@@ -5,6 +5,7 @@ use std::path::PathBuf;
 pub enum Backend {
     LlamaCpp,
     Transformers,
+    Vllm,
 }
 
 impl Backend {
@@ -12,11 +13,13 @@ impl Backend {
         match self {
             Backend::LlamaCpp => "llama.cpp",
             Backend::Transformers => "transformers",
+            Backend::Vllm => "vLLM",
         }
     }
     fn from_str(s: &str) -> Backend {
         match s.to_ascii_lowercase().as_str() {
             "transformers" | "hf" => Backend::Transformers,
+            "vllm" => Backend::Vllm,
             _ => Backend::LlamaCpp,
         }
     }
@@ -24,6 +27,7 @@ impl Backend {
         match self {
             Backend::LlamaCpp => "llamacpp",
             Backend::Transformers => "transformers",
+            Backend::Vllm => "vllm",
         }
     }
 }

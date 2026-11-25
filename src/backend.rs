@@ -52,13 +52,16 @@ pub fn chat_command(m: &Model, cfg: &Config) -> Result<Command, String> {
             }
             Ok(c)
         }
-        Backend::Transformers => {
+        Backend::Transformers | Backend::Vllm => {
             let py = ml_python().ok_or("ml-venv python not found (~/tools/ml-venv)")?;
             if !std::path::Path::new(&m.path).exists() {
                 return Err(format!("model dir missing: {}", m.path));
             }
             let src = crate::update::src_dir().ok_or("source checkout not found (set LAIRZ_SRC)")?;
-            let script = src.join("scripts/inkling_chat.py");
+            let script = src.join(match m.backend {
+                Backend::Vllm => "scripts/inkling_chat_vllm.py",
+                _ => "scripts/inkling_chat.py",
+            });
             if !script.exists() {
                 return Err(format!("backend script missing: {}", script.display()));
             }

@@ -661,7 +661,7 @@ fn run_backend(term: &mut Term, app: &mut App, idx: usize) -> io::Result<()> {
                 }
                 let _ = chat::run_http(&m, &app.cfg, &app.look.logo);
             }
-            Backend::Transformers => {
+            Backend::Transformers | Backend::Vllm => {
                 chat::header(&m, &app.cfg, &app.look.logo);
                 match backend::chat_command(&m, &app.cfg) {
                     Ok(mut c) => {
