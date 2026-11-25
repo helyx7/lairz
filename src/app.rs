@@ -292,7 +292,24 @@ pub fn slice_cols(line: &str, from: usize, to: usize) -> String {
 }
 
 /// How long the toast stays up.
-pub const TOAST_MS: u128 = 1600;
+pub const TOAST_MS: u128 = 1300;
+/// Toast slide-in and slide-out times (inside TOAST_MS).
+pub const TOAST_IN_MS: u128 = 170;
+pub const TOAST_OUT_MS: u128 = 150;
+
+/// How far the toast is out of its place (0 = fully shown, 1 = hidden at
+/// the right edge) after `ms`: eases in, holds, slides out faster.
+pub fn toast_offset(ms: u128) -> f64 {
+    let ease_out = |x: f64| 1.0 - (1.0 - x).powi(3);
+    let ease_in = |x: f64| x * x;
+    if ms < TOAST_IN_MS {
+        1.0 - ease_out(ms as f64 / TOAST_IN_MS as f64)
+    } else if ms + TOAST_OUT_MS > TOAST_MS {
+        ease_in(((ms + TOAST_OUT_MS - TOAST_MS) as f64 / TOAST_OUT_MS as f64).min(1.0))
+    } else {
+        0.0
+    }
+}
 
 pub const PLACEHOLDERS: &[&str] = &[
     "ask anything…",
@@ -999,6 +1016,14 @@ impl App {
         } else {
             self.toast("✗ copy failed (no clipboard)");
         }
+    }
+
+    /// Toast sliding in or out (needs smooth frames)?
+    pub fn toast_moving(&self) -> bool {
+        self.toast.as_ref().is_some_and(|(_, t)| {
+            let ms = t.elapsed().as_millis();
+            ms < TOAST_IN_MS || ms + TOAST_OUT_MS > TOAST_MS
+        })
     }
 
     /// Drop the toast once it has been visible long enough.
@@ -1714,6 +1739,16 @@ mod tests {
         assert!(friendly_err("http://x: status code 503", 8080).contains("loading"));
         assert!(friendly_err("Connection Failed: Connect error: Connection refused (os error 111)", 8080).contains(":8080"));
         assert_eq!(friendly_err("weird", 1), "error: weird");
+    }
+
+    #[test]
+    fn toast_slides_in_and_out() {
+        assert_eq!(toast_offset(0), 1.0);
+        assert!(toast_offset(TOAST_IN_MS / 2) < 0.5);
+        assert_eq!(toast_offset(TOAST_IN_MS + 10), 0.0);
+        assert_eq!(toast_offset(TOAST_MS - TOAST_OUT_MS - 1), 0.0);
+        assert!(toast_offset(TOAST_MS - TOAST_OUT_MS / 2) > 0.0);
+        assert!((toast_offset(TOAST_MS) - 1.0).abs() < 1e-9);
     }
 
     #[test]

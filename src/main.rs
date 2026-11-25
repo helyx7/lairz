@@ -221,6 +221,8 @@ fn run(term: &mut Term, app: &mut App) -> io::Result<()> {
             16 // delete fade-out: ~60 fps
         } else if app.streaming {
             40
+        } else if app.toast_moving() {
+            16 // toast sliding: ~60 fps
         } else if app.toast.is_some() {
             100
         } else if matches!(app.screen, Screen::Chat | Screen::Wizard) {
