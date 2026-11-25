@@ -218,6 +218,7 @@ fn setting_rows(c: &crate::config::Config) -> Vec<(&'static str, String, &'stati
         ("wheel scroll", c.scroll_lines.to_string(), "lines per tick"),
         ("update check", c.update_check.clone(), "on · off (at start)"),
         ("think preview", c.think_preview.clone(), "mini · medium · off"),
+        ("art size", c.art_size.clone(), "compact · large"),
     ]
 }
 
@@ -778,8 +779,7 @@ pub(crate) fn title_spans(look: &crate::app::Look, lead: &str) -> Vec<Span<'stat
 pub(crate) fn welcome_lines(look: &crate::app::Look, label: &str) -> Vec<Line<'static>> {
     let logo = &look.logo;
     let mut lines: Vec<Line<'static>> = Vec::new();
-    lines.push(Line::from(""));
-    // ZOKO57 block logo (left) + skull (right), skull vertically centered on the word
+    // logo (left) + art (right) from the very top row, art centered on the word
     let skull: Vec<&str> = look.art.iter().map(|s| s.as_str()).collect();
     let st = skull.len();
 

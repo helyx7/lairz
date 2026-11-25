@@ -8,8 +8,29 @@ use unicode_width::UnicodeWidthStr;
 pub const SKULL: &str = include_str!("logo.txt");
 /// The rest of the library: "@id Name" headers followed by rows.
 const LIBRARY: &str = include_str!("art.txt");
+/// Hand-made 7-row versions of the pieces taller than 7 rows (compact size).
+const COMPACT: &str = include_str!("art_compact.txt");
 
 pub const MAX_ROWS: usize = 9;
+
+/// Display size of the art: compact (default, close to the logo height)
+/// or large (original). Set from the "art size" setting.
+static COMPACT_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_compact(on: bool) {
+    COMPACT_MODE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Apply the current art size to a piece.
+pub fn sized(id: &str, rows: Vec<String>) -> Vec<String> {
+    if COMPACT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        compact(id, &rows)
+    } else {
+        rows
+    }
+}
+/// Height of the compact size: close to the 5-row logo block (4 + shadow).
+pub const COMPACT_ROWS: usize = 7;
 /// Content width limit (plus the 2-column left indent the skull uses).
 pub const MAX_COLS: usize = 16;
 const INDENT: &str = "  ";
@@ -42,6 +63,77 @@ pub fn library() -> Vec<Piece> {
 /// Rows for a library id ("none" or unknown → empty).
 pub fn by_id(id: &str) -> Vec<String> {
     library().into_iter().find(|p| p.id == id).map(|p| p.rows).unwrap_or_default()
+}
+
+fn compact_library() -> Vec<Piece> {
+    let mut out: Vec<Piece> = Vec::new();
+    for l in COMPACT.lines() {
+        if let Some(h) = l.strip_prefix('@') {
+            let (id, name) = h.split_once(' ').unwrap_or((h, h));
+            out.push(Piece { id: id.into(), name: name.into(), rows: Vec::new() });
+        } else if let Some(p) = out.last_mut() {
+            p.rows.push(l.to_string());
+        }
+    }
+    out
+}
+
+/// Art at the compact size: the hand-made version if there is one,
+/// otherwise the piece shrunk to `COMPACT_ROWS` (whole piece always kept).
+pub fn compact(id: &str, rows: &[String]) -> Vec<String> {
+    if let Some(p) = compact_library().into_iter().find(|p| p.id == id) {
+        return p.rows;
+    }
+    shrink(rows, COMPACT_ROWS)
+}
+
+/// Shrink half-block art to at most `max_rows` rows keeping its proportions
+/// (nearest-neighbour on the half-row pixel grid; text art is cut by rows).
+pub fn shrink(rows: &[String], max_rows: usize) -> Vec<String> {
+    if rows.len() <= max_rows {
+        return rows.to_vec();
+    }
+    let blocky = rows.iter().all(|r| r.chars().all(|c| matches!(c, ' ' | '█' | '▀' | '▄')));
+    let indent = rows.iter().filter(|r| !r.trim().is_empty()).map(|r| r.chars().take_while(|c| *c == ' ').count()).min().unwrap_or(0);
+    let body: Vec<Vec<char>> = rows.iter().map(|r| r.chars().skip(indent).collect()).collect();
+    let w = body.iter().map(|r| r.len()).max().unwrap_or(0);
+    if !blocky {
+        // text art: same nearest-neighbour idea on characters
+        let k = rows.len() as f64 / max_rows as f64;
+        let nw = ((w as f64) / k).round().max(1.0) as usize;
+        return (0..max_rows)
+            .map(|y| {
+                let src = &body[(((y as f64) + 0.5) * k) as usize];
+                let line: String = (0..nw).map(|x| *src.get((((x as f64) + 0.5) * k) as usize).unwrap_or(&' ')).collect();
+                format!("{INDENT}{}", line.trim_end())
+            })
+            .collect();
+    }
+    // half-block grid: every row is two pixels (top, bottom)
+    let mut px: Vec<Vec<bool>> = Vec::new();
+    for r in &body {
+        let top: Vec<bool> = (0..w).map(|x| matches!(r.get(x), Some('█') | Some('▀'))).collect();
+        let bot: Vec<bool> = (0..w).map(|x| matches!(r.get(x), Some('█') | Some('▄'))).collect();
+        px.push(top);
+        px.push(bot);
+    }
+    let (h, nh) = (px.len(), max_rows * 2);
+    let k = h as f64 / nh as f64;
+    let nw = ((w as f64) / k).round().max(1.0) as usize;
+    let at = |y: usize, x: usize| px[((((y as f64) + 0.5) * k) as usize).min(h - 1)][((((x as f64) + 0.5) * k) as usize).min(w.saturating_sub(1))];
+    (0..max_rows)
+        .map(|row| {
+            let line: String = (0..nw)
+                .map(|x| match (at(2 * row, x), at(2 * row + 1, x)) {
+                    (true, true) => '█',
+                    (true, false) => '▀',
+                    (false, true) => '▄',
+                    _ => ' ',
+                })
+                .collect();
+            format!("{INDENT}{}", line.trim_end())
+        })
+        .collect()
 }
 
 /// Strip blank edges and common indent, expand tabs.
@@ -196,6 +288,32 @@ mod tests {
             assert!(!p.rows.is_empty() && p.rows.len() <= MAX_ROWS, "{} rows", p.id);
             assert!(width(&p.rows) <= MAX_COLS + INDENT.len(), "{} too wide", p.id);
         }
+    }
+
+    #[test]
+    fn compact_pieces_fit_and_keep_ids() {
+        let big = library();
+        for p in compact_library() {
+            assert!(big.iter().any(|b| b.id == p.id), "unknown id {}", p.id);
+            assert!(p.rows.len() <= COMPACT_ROWS, "{} has {} rows", p.id, p.rows.len());
+        }
+        for p in &big {
+            let c = compact(&p.id, &p.rows);
+            assert!(!c.is_empty() && c.len() <= COMPACT_ROWS, "{}", p.id);
+            assert!(width(&c) <= MAX_COLS + INDENT.len(), "{} too wide", p.id);
+        }
+        // small pieces are untouched
+        let heart = by_id("heart");
+        assert_eq!(compact("heart", &heart), heart);
+    }
+
+    #[test]
+    fn shrink_keeps_proportions() {
+        let rows: Vec<String> = vec!["  ████████".into(); 9];
+        let s = shrink(&rows, 7);
+        assert_eq!(s.len(), 7);
+        let w = s[0].trim().chars().count();
+        assert!((6..=7).contains(&w), "width {w}");
     }
 
     #[test]
