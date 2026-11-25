@@ -88,7 +88,25 @@ pub struct App {
     pub cursor_back: usize,
     /// model is in its reasoning phase (reasoning tokens, no answer text yet)
     pub thinking: bool,
+    /// recently deleted input text, drawn fading out at the cursor
+    pub ghost: Option<Ghost>,
+    /// cursor blink phase restarts here on every key (cursor solid while typing)
+    pub blink_epoch: std::time::Instant,
 }
+
+/// Deleted input text that fades out where it was (delete animation).
+#[derive(Clone, Debug)]
+pub struct Ghost {
+    pub text: String,
+    /// char index in `input` where the ghost sits (always the cursor)
+    pub at: usize,
+    pub born: std::time::Instant,
+}
+
+/// Delete fade-out length.
+pub const FADE_MS: u128 = 280;
+/// Cursor blink half-period.
+pub const BLINK_MS: u128 = 530;
 
 /// A mouse selection from `anchor` (press) to `head` (current drag point).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -275,6 +293,8 @@ impl App {
             cmd_idx: 0,
             cursor_back: 0,
             thinking: false,
+            ghost: None,
+            blink_epoch: std::time::Instant::now(),
         }
     }
 
@@ -678,6 +698,7 @@ impl App {
     }
 
     pub fn insert_str(&mut self, t: &str) {
+        self.ghost = None; // typing replaces the fading text
         let at = self.byte_at(self.cursor());
         self.input.insert_str(at, t);
     }
@@ -686,7 +707,8 @@ impl App {
         let c = self.cursor();
         if c > 0 {
             let at = self.byte_at(c - 1);
-            self.input.remove(at);
+            let ch = self.input.remove(at);
+            self.ghost_add(c - 1, &ch.to_string(), true);
         }
     }
 
@@ -694,9 +716,53 @@ impl App {
         let c = self.cursor();
         if c < self.input.chars().count() {
             let at = self.byte_at(c);
-            self.input.remove(at);
+            let ch = self.input.remove(at);
             self.cursor_back = self.cursor_back.saturating_sub(1);
+            self.ghost_add(c, &ch.to_string(), false);
         }
+    }
+
+    /// Ctrl-U: clear the line (with the fade-out).
+    pub fn clear_input(&mut self) {
+        if !self.input.is_empty() {
+            let all = std::mem::take(&mut self.input);
+            self.cursor_back = 0;
+            self.ghost_add(0, &all, true);
+        }
+    }
+
+    /// Record deleted text at char index `at`. Consecutive deletes at the
+    /// same spot grow one ghost: backspaces prepend, forward-deletes append.
+    fn ghost_add(&mut self, at: usize, text: &str, before: bool) {
+        let live = self.ghost_alive();
+        match &mut self.ghost {
+            Some(g) if live && before && g.at == at + text.chars().count() => {
+                g.text.insert_str(0, text);
+                g.at = at;
+                g.born = std::time::Instant::now();
+            }
+            Some(g) if live && !before && g.at == at => {
+                g.text.push_str(text);
+                g.born = std::time::Instant::now();
+            }
+            _ => {
+                self.ghost = Some(Ghost { text: text.to_string(), at, born: std::time::Instant::now() });
+            }
+        }
+    }
+
+    pub fn ghost_alive(&self) -> bool {
+        self.ghost.as_ref().is_some_and(|g| g.born.elapsed().as_millis() < FADE_MS)
+    }
+
+    /// Ghost to draw now: alive and still at the cursor.
+    pub fn ghost_now(&self) -> Option<&Ghost> {
+        self.ghost.as_ref().filter(|g| self.ghost_alive() && g.at == self.cursor())
+    }
+
+    /// Cursor drawn in this frame? Solid right after a key, then blinks.
+    pub fn cursor_on(&self) -> bool {
+        self.blink_epoch.elapsed().as_millis() % (2 * BLINK_MS) < BLINK_MS
     }
 
     pub fn cursor_left(&mut self) {
@@ -729,7 +795,11 @@ impl App {
             i -= 1;
         }
         let (a, b) = (self.byte_at(i), self.byte_at(c));
+        let gone: String = self.input[a..b].to_string();
         self.input.replace_range(a..b, "");
+        if !gone.is_empty() {
+            self.ghost_add(i, &gone, true);
+        }
     }
 
     /// Stop the answer being generated. Dropping the receiver ends the
@@ -1137,6 +1207,25 @@ mod tests {
         assert_eq!(a.input, "");
         a.cursor_left(); // no panic on empty
         a.backspace();
+    }
+
+    #[test]
+    fn delete_leaves_fading_ghost() {
+        let mut a = app();
+        a.insert_str("hello");
+        a.backspace();
+        a.backspace();
+        let g = a.ghost_now().expect("ghost");
+        assert_eq!((g.text.as_str(), g.at), ("lo", 3));
+        a.cursor_home();
+        a.delete_forward();
+        a.delete_forward();
+        assert_eq!(a.ghost_now().unwrap().text, "he");
+        a.insert_str("x"); // typing drops it
+        assert!(a.ghost_now().is_none());
+        a.clear_input();
+        assert_eq!(a.ghost_now().unwrap().text, "xl");
+        assert!(a.input.is_empty());
     }
 
     #[test]

@@ -184,10 +184,14 @@ fn run(term: &mut Term, app: &mut App) -> io::Result<()> {
         }
 
         // short poll while streaming (smooth tokens) or a toast is up (expiry)
-        let timeout = if app.streaming {
+        let timeout = if app.ghost_alive() {
+            25 // delete fade-out frames
+        } else if app.streaming {
             40
         } else if app.toast.is_some() {
             100
+        } else if app.screen == Screen::Chat {
+            (app::BLINK_MS as u64) / 2 // cursor blink
         } else {
             1000
         };
@@ -360,6 +364,7 @@ fn handle_key(app: &mut App, k: KeyEvent) {
 fn handle_chat_key(app: &mut App, k: KeyEvent) {
     let code = k.code;
     app.sel = None; // typing drops the highlight
+    app.blink_epoch = std::time::Instant::now(); // cursor solid while typing
     let shift = k.modifiers.contains(KeyModifiers::SHIFT);
     let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
     // settings modal captures keys first
@@ -425,7 +430,7 @@ fn handle_chat_key(app: &mut App, k: KeyEvent) {
         // Ctrl-U clears the input line
         KeyCode::Char('u') if ctrl => {
             if !app.streaming {
-                app.input.clear();
+                app.clear_input();
                 app.hist_idx = None;
                 app.ph_idx = app.ph_idx.wrapping_add(1);
             }

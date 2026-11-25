@@ -572,6 +572,7 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
             Constraint::Length(1),
             Constraint::Min(0),
             Constraint::Length(3),
+            Constraint::Length(1), // model · backend · effort
         ])
         .split(area);
 
@@ -675,7 +676,7 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
     let input_line = if app.streaming {
         let what = if app.thinking { "thinking" } else { "generating" };
         Line::from(Span::styled(format!(" … {what}  ·  esc to stop  ·  Ctrl-C to quit"), Style::default().fg(DIM)))
-    } else if app.input.is_empty() {
+    } else if app.input.is_empty() && app.ghost_now().is_none() {
         let ph = crate::app::PLACEHOLDERS[app.ph_idx % crate::app::PLACEHOLDERS.len()];
         Line::from(vec![
             Span::styled(" ❯ ", Style::default().fg(RED).add_modifier(Modifier::BOLD)),
@@ -691,12 +692,22 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
         let before = tail_fit(&b, avail);
         let used = unicode_width::UnicodeWidthStr::width(before.as_str());
         let after = head_fit(&a, avail.saturating_sub(used));
-        Line::from(vec![
+        // blinking cursor; deleted text fades out right after it
+        let cursor = if app.cursor_on() { "▌" } else { " " };
+        let mut spans = vec![
             Span::styled(" ❯ ", Style::default().fg(RED).add_modifier(Modifier::BOLD)),
             Span::styled(before, Style::default().fg(WHITE)),
-            Span::styled("▌", Style::default().fg(RED_DIM)),
-            Span::styled(after, Style::default().fg(WHITE)),
-        ])
+            Span::styled(cursor, Style::default().fg(RED_DIM)),
+        ];
+        if let Some(g) = app.ghost_now() {
+            let t = (g.born.elapsed().as_millis() as f32 / crate::app::FADE_MS as f32).min(1.0);
+            let lerp = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t) as u8;
+            let col = Color::Rgb(lerp(255, 46), lerp(92, 12), lerp(92, 12));
+            let room = avail.saturating_sub(used + 1);
+            spans.push(Span::styled(head_fit(&g.text, room), Style::default().fg(col)));
+        }
+        spans.push(Span::styled(after, Style::default().fg(WHITE)));
+        Line::from(spans)
     };
     let mut input_block = Block::default()
         .borders(Borders::ALL)
@@ -715,6 +726,15 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
         );
     }
     f.render_widget(Paragraph::new(input_line).block(input_block), chunks[2]);
+
+    // under the input: full model name · backend · effort (clean, one line)
+    let info = Line::from(vec![
+        Span::styled(format!("  {}", m.label), Style::default().fg(FG)),
+        Span::styled(format!("  ·  {}", m.backend.tag()), Style::default().fg(DIM)),
+        Span::styled("  ·  effort ", Style::default().fg(DIM)),
+        Span::styled(app.cfg.effort.clone(), Style::default().fg(RED).add_modifier(Modifier::BOLD)),
+    ]);
+    f.render_widget(Paragraph::new(info), chunks[3]);
     draw_palette(f, chunks[2], app);
 }
 
