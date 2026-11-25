@@ -28,6 +28,7 @@ pub fn draw(f: &mut Frame, app: &App) {
             if app.update_popup {
                 draw_update_modal(f, area, app);
             }
+            draw_mem_modal(f, area, app);
             draw_toast(f, area, app);
             return;
         }
@@ -45,6 +46,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         if app.update_popup {
             draw_update_modal(f, area, app);
         }
+        draw_mem_modal(f, area, app);
         draw_toast(f, area, app);
         return;
     }
@@ -73,6 +75,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     if app.update_popup {
         draw_update_modal(f, area, app);
     }
+    draw_mem_modal(f, area, app);
     draw_toast(f, area, app);
 }
 
@@ -783,6 +786,43 @@ fn draw_update_modal(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(Paragraph::new(lines).block(block), rect);
 }
 
+/// "Not enough memory" popup before a server starts.
+fn draw_mem_modal(f: &mut Frame, area: Rect, app: &App) {
+    let Some(a) = &app.mem_ask else { return };
+    blur(f, area);
+    let key = |k: &str, what: String| {
+        Line::from(vec![
+            Span::styled(format!("   {:<6}", k), Style::default().fg(WHITE).add_modifier(Modifier::BOLD)),
+            Span::styled(what, Style::default().fg(FG)),
+        ])
+    };
+    let names: Vec<String> = a.stop.iter().filter_map(|&j| app.models.get(j).map(|m| m.label.clone())).collect();
+    let label = app.models.get(a.idx).map(|m| m.label.clone()).unwrap_or_default();
+    let lines = vec![
+        Line::from(""),
+        Line::from(vec![
+            Span::styled("   ", Style::default()),
+            Span::styled(label, Style::default().fg(WHITE).add_modifier(Modifier::BOLD)),
+            Span::styled(format!(" needs ~{}", crate::app::gb(a.need)), Style::default().fg(FG)),
+        ]),
+        Line::from(Span::styled(format!("   free now: {} (RAM + GPU)", if a.free < 1 << 30 { "under 1 GB".to_string() } else { crate::app::gb(a.free) }), Style::default().fg(DIM))),
+        Line::from(""),
+        key("y ⏎", format!("stop {} first", names.join(" + "))),
+        key("s", "start anyway".into()),
+        key("esc", "cancel".into()),
+        Line::from(""),
+    ];
+    let w = (lines.iter().map(|l| l.width() as u16).max().unwrap_or(40) + 6).clamp(48, area.width.saturating_sub(4).max(48));
+    let rect = centered_rect(w, lines.len() as u16 + 2, area);
+    f.render_widget(Clear, rect);
+    let block = Block::default()
+        .title(Span::styled(" NOT ENOUGH MEMORY ", Style::default().fg(th().accent).add_modifier(Modifier::BOLD)))
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(th().dim))
+        .style(Style::default().bg(th().panel));
+    f.render_widget(Paragraph::new(lines).block(block), rect);
+}
+
 /// Keys/shortcuts popup (F1 anywhere, `?` in the menu, `/keys` in chat).
 fn draw_keys_modal(f: &mut Frame, area: Rect, app: &App) {
     blur(f, area);
@@ -1130,7 +1170,7 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
         crate::app::ChatMode::Plan => Span::styled("  ⏸ plan mode ", Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
         crate::app::ChatMode::Build => Span::styled("  ▶ build ", Style::default().fg(DIM)),
     };
-    let info = Line::from(vec![
+    let mut info = Line::from(vec![
         mode,
         Span::styled(" · ", Style::default().fg(DIM)),
         Span::styled(m.label.clone(), Style::default().fg(FG)),
@@ -1138,6 +1178,12 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
         Span::styled("  ·  effort ", Style::default().fg(DIM)),
         Span::styled(app.cfg.effort.clone(), Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
     ]);
+    if let Some(t) = app.last_tps {
+        info.spans.push(Span::styled(format!("  ·  {t:.1} t/s"), Style::default().fg(DIM)));
+    }
+    if app.pending_image.is_some() {
+        info.spans.push(Span::styled("  ·  📎 picture", Style::default().fg(th().accent)));
+    }
     f.render_widget(Paragraph::new(info), chunks[3]);
     let hint = if app.streaming && app.esc_armed() {
         Line::from(vec![
