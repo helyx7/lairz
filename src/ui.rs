@@ -35,6 +35,9 @@ pub fn draw(f: &mut Frame, app: &App) {
         if app.chat_modal {
             draw_settings_modal(f, area, app);
         }
+        if app.help_open {
+            draw_keys_modal(f, area, app);
+        }
         return;
     }
     let chunks = Layout::default()
@@ -56,6 +59,9 @@ pub fn draw(f: &mut Frame, app: &App) {
         Screen::Chat => {}
     }
     draw_help(f, chunks[3], app);
+    if app.help_open {
+        draw_keys_modal(f, area, app);
+    }
 }
 
 fn draw_logo(f: &mut Frame, area: Rect) {
@@ -155,16 +161,22 @@ fn draw_menu(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(Paragraph::new(lines), pad(area));
 }
 
-fn draw_settings(f: &mut Frame, area: Rect, app: &App) {
-    let c = &app.cfg;
-    let rows = [
+/// (name, value, hint) for every settings field, in `settings_adjust` order.
+/// Shared by the settings screen and the in-chat settings modal.
+fn setting_rows(c: &crate::config::Config) -> Vec<(&'static str, String, &'static str)> {
+    vec![
         ("effort", c.effort.clone(), "low · medium · high"),
         ("context", c.ctx.to_string(), "tokens"),
         ("threads", c.threads.to_string(), "CPU threads"),
         ("temperature", format!("{:.2}", c.temp), ""),
         ("reasoning", c.reasoning.clone(), "on · off · auto"),
         ("color", c.color.clone(), "on · off · auto"),
-    ];
+        ("wheel scroll", c.scroll_lines.to_string(), "lines per tick"),
+    ]
+}
+
+fn draw_settings(f: &mut Frame, area: Rect, app: &App) {
+    let rows = setting_rows(&app.cfg);
     let mut lines: Vec<Line> = vec![title("SETTINGS"), Line::from("")];
     for (i, (name, val, hint)) in rows.iter().enumerate() {
         let sel = app.settings_idx == i;
@@ -240,7 +252,7 @@ fn draw_stats(f: &mut Frame, area: Rect, app: &App) {
 
 fn draw_help(f: &mut Frame, area: Rect, app: &App) {
     let txt = match app.screen {
-        Screen::Menu => "  ↑↓ move   ⏎ chat   x start/stop   R restart   s settings   t stats   q quit",
+        Screen::Menu => "  ↑↓ move   ⏎ chat   x start/stop   R restart   s settings   t stats   ? keys   q quit",
         Screen::Settings => "  ↑↓ field   ◂▸ change   esc back   q quit",
         Screen::Stats => "  r refresh   esc back   q quit",
         Screen::Chat => "",
@@ -281,15 +293,7 @@ fn draw_settings_modal(f: &mut Frame, area: Rect, app: &App) {
         area,
     );
 
-    let c = &app.cfg;
-    let rows = [
-        ("effort", c.effort.clone(), "low · medium · high"),
-        ("context", c.ctx.to_string(), "tokens"),
-        ("threads", c.threads.to_string(), "CPU threads"),
-        ("temperature", format!("{:.2}", c.temp), ""),
-        ("reasoning", c.reasoning.clone(), "on · off · auto"),
-        ("color", c.color.clone(), "on · off · auto"),
-    ];
+    let rows = setting_rows(&app.cfg);
     let w = 52u16;
     let h = (rows.len() as u16) + 4;
     let rect = centered_rect(w, h, area);
@@ -314,6 +318,71 @@ fn draw_settings_modal(f: &mut Frame, area: Rect, app: &App) {
 
     let block = Block::default()
         .title(Span::styled(" SETTINGS ", Style::default().fg(RED).add_modifier(Modifier::BOLD)))
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(RED_DIM))
+        .style(Style::default().bg(Color::Rgb(18, 10, 10)));
+    f.render_widget(Paragraph::new(lines).block(block), rect);
+}
+
+/// Keys/shortcuts popup (F1 anywhere, `?` in the menu, `/keys` in chat).
+fn draw_keys_modal(f: &mut Frame, area: Rect, app: &App) {
+    f.render_widget(
+        Block::default().style(Style::default().bg(Color::Rgb(10, 7, 7))),
+        area,
+    );
+    let groups: &[(&str, &[(&str, &str)])] = &[
+        (
+            "MENU",
+            &[
+                ("↑↓ / j k", "move"),
+                ("⏎ / 1-9", "open chat"),
+                ("x / R", "start-stop / restart server"),
+                ("s / t", "settings / stats"),
+                ("q", "quit"),
+            ],
+        ),
+        (
+            "CHAT",
+            &[
+                ("⏎", "send"),
+                ("↑ ↓", "previous / next message"),
+                ("Ctrl-U", "clear input"),
+                ("wheel · PgUp PgDn", "scroll transcript"),
+                ("Shift-↑↓", "scroll one line"),
+                ("Home / End", "top / follow bottom"),
+                ("/help  /settings", "commands / settings"),
+                ("esc", "back to menu"),
+            ],
+        ),
+        ("ANYWHERE", &[("F1", "this popup"), ("Ctrl-C", "quit")]),
+    ];
+    let mut lines: Vec<Line> = vec![Line::from("")];
+    for (gi, (name, keys)) in groups.iter().enumerate() {
+        if gi > 0 {
+            lines.push(Line::from(""));
+        }
+        lines.push(Line::from(Span::styled(
+            format!("  {name}"),
+            Style::default().fg(RED_DIM).add_modifier(Modifier::BOLD),
+        )));
+        for (k, what) in keys.iter() {
+            lines.push(Line::from(vec![
+                Span::styled(format!("   {:<20}", k), Style::default().fg(WHITE).add_modifier(Modifier::BOLD)),
+                Span::styled(what.to_string(), Style::default().fg(FG)),
+            ]));
+        }
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        format!("   esc close  ·  zoko v{}", crate::version()),
+        Style::default().fg(DIM),
+    )));
+    let _ = app;
+    let h = lines.len() as u16 + 2;
+    let rect = centered_rect(54, h, area);
+    f.render_widget(Clear, rect);
+    let block = Block::default()
+        .title(Span::styled(" KEYS ", Style::default().fg(RED).add_modifier(Modifier::BOLD)))
         .borders(Borders::ALL)
         .border_style(Style::default().fg(RED_DIM))
         .style(Style::default().bg(Color::Rgb(18, 10, 10)));
