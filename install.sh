@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Zoko57 installer — builds from source and installs `zoko` for the current user.
+# LairZ installer — builds from source and installs `lairz` for the current user.
 #
 # Works on Arch / CachyOS / Manjaro / EndeavourOS, Fedora / RHEL-likes,
 # Debian / Ubuntu / Mint / Pop, openSUSE, Void, Alpine, Gentoo.
@@ -9,15 +9,15 @@
 #   --no-deps   do not install system packages (you have rust + git + a C compiler)
 #   --dry-run   print what would run, change nothing
 #   --prefix    install dir for the binary (default: ~/.local/bin)
-#   --src       where to clone the source if not run from a checkout (default: ~/tools/zoko57)
-# env: ZOKO_REPO  git URL to clone (default: git@github.com:helyx7/zoko57.git)
-#      ZOKO_ALLOW_ROOT=1  allow running as root (CI containers only)
+#   --src       where to clone the source if not run from a checkout (default: ~/tools/lairz)
+# env: LAIRZ_REPO  git URL to clone (default: git@github.com:helyx7/lairz.git)
+#      LAIRZ_ALLOW_ROOT=1  allow running as root (CI containers only)
 set -euo pipefail
 
 MIN_RUST="1.88"   # highest MSRV among dependencies (Cargo.lock)
 PREFIX="${HOME}/.local/bin"
-SRC_DEFAULT="${HOME}/tools/zoko57"
-REPO="${ZOKO_REPO:-git@github.com:helyx7/zoko57.git}"
+SRC_DEFAULT="${HOME}/tools/lairz"
+REPO="${LAIRZ_REPO:-${ZOKO_REPO:-git@github.com:helyx7/lairz.git}}"
 DEPS=1
 DRY=0
 SRC=""
@@ -42,10 +42,10 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-if [ "$(id -u)" = 0 ] && [ "${ZOKO_ALLOW_ROOT:-0}" != 1 ]; then
+if [ "$(id -u)" = 0 ] && [ "${LAIRZ_ALLOW_ROOT:-${ZOKO_ALLOW_ROOT:-0}}" != 1 ]; then
   die "run as your normal user (sudo is used only for packages)"
 fi
-red "Zoko57 installer"
+red "LairZ installer"
 
 # ---- distro detection ------------------------------------------------------
 ID="unknown"; ID_LIKE=""
@@ -74,12 +74,12 @@ if [ "$family" = nix ] || { [ -z "${ZOKO_OS_RELEASE:-}" ] && [ -e /etc/NIXOS ]; 
   cat <<'EOF'
 NixOS detected — install with the flake instead:
 
-  nix profile install git+ssh://git@github.com/helyx7/zoko57     # install
-  nix run git+ssh://git@github.com/helyx7/zoko57                 # just run it
+  nix profile install git+ssh://git@github.com/helyx7/lairz      # install
+  nix run git+ssh://git@github.com/helyx7/lairz                  # just run it
 
 or from a checkout:  nix profile install .   /   nix develop  (dev shell)
 or in configuration.nix / home-manager: add the flake input and use
-  inputs.zoko57.packages.${pkgs.system}.default
+  inputs.lairz.packages.${pkgs.system}.default
 EOF
   exit 0
 fi
@@ -142,7 +142,7 @@ have git || [ "$DRY" = 1 ] || die "git is missing"
 
 # ---- source ----------------------------------------------------------------
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-if [ -z "$SRC" ] && [ -f "$here/Cargo.toml" ] && grep -q '^name = "zoko57"' "$here/Cargo.toml"; then
+if [ -z "$SRC" ] && [ -f "$here/Cargo.toml" ] && grep -q '^name = "lairz"' "$here/Cargo.toml"; then
   SRC="$here"
   dim "source: $SRC (this checkout)"
 else
@@ -158,10 +158,18 @@ fi
 # ---- build + install -------------------------------------------------------
 run cargo build --release --locked --manifest-path "$SRC/Cargo.toml"
 run mkdir -p "$PREFIX"
-run install -m 755 "$SRC/target/release/zoko" "$PREFIX/zoko"
+run install -m 755 "$SRC/target/release/lairz" "$PREFIX/lairz"
+
+# upgrade from Zoko57: the old `zoko` binary becomes a link to lairz, so
+# `zoko` (and shell functions that call it) keep working
+old="$PREFIX/zoko"
+if [ -f "$old" ] && [ ! -L "$old" ] && "$old" --version 2>/dev/null | grep -q '^zoko '; then
+  dim "replacing the old Zoko57 binary $old with a link to lairz"
+  run ln -sf "$PREFIX/lairz" "$old"
+fi
 
 if [ "$DRY" = 0 ]; then
-  ok "installed $("$PREFIX/zoko" --version) → $PREFIX/zoko"
+  ok "installed $("$PREFIX/lairz" --version) → $PREFIX/lairz"
 else
   ok "dry run finished (nothing changed)"
 fi
@@ -173,15 +181,16 @@ case ":$PATH:" in
      echo "   fish:      fish_add_path $PREFIX" ;;
 esac
 
-# non-default locations: tell `zoko update` where things are
-[ "$SRC" != "$SRC_DEFAULT" ] && [ "$SRC" != "$here" ] && dim "tip: export ZOKO_SRC=$SRC  (for zoko update)"
-[ "$PREFIX" != "$HOME/.local/bin" ] && dim "tip: export ZOKO_BIN=$PREFIX/zoko  (for zoko update)"
+# non-default locations: tell `lairz update` where things are
+[ "$SRC" != "$SRC_DEFAULT" ] && [ "$SRC" != "$here" ] && dim "tip: export LAIRZ_SRC=$SRC  (for lairz update)"
+[ "$PREFIX" != "$HOME/.local/bin" ] && dim "tip: export LAIRZ_BIN=$PREFIX/lairz  (for lairz update)"
 
 cat <<'EOF'
 
 Next:
-  zoko                 launch the TUI
-  zoko update          pull + rebuild + reinstall
-Models live in ~/.config/zoko57/models.toml (written on first run; edit paths/ports).
+  lairz                launch (first start opens the setup: name, theme, art, command)
+  lairz setup          run the setup again
+  lairz update         pull + rebuild + reinstall
+Models: ~/.config/lairz/profiles/<profile>/models.toml (edit with m in the profile manager).
 Chat needs a llama.cpp server (llama-server) per model; GPU stats need nvidia-smi (optional).
 EOF

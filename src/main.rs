@@ -61,12 +61,12 @@ fn main() -> io::Result<()> {
         match cmd.as_str() {
             "update" => return cmd_update(),
             "-v" | "--version" | "version" => {
-                println!("zoko {}", version());
+                println!("lairz {}", version());
                 return Ok(());
             }
             "-h" | "--help" | "help" => {
-                println!("zoko {}  —  local AI model manager", version());
-                println!("usage: zoko [setup|update|version|help]   (no args: launch the TUI)");
+                println!("lairz {}  —  your local-AI lair", version());
+                println!("usage: lairz [setup|update|version|help]   (no args: launch the TUI)");
                 println!("  setup    run the setup wizard again (name, theme, art, launch command)");
                 return Ok(());
             }
@@ -88,10 +88,12 @@ fn main() -> io::Result<()> {
         default_hook(info);
     }));
 
+    // upgrade from Zoko57: copy its config once, keep its `zoko` command
+    let migrated = paths::migrate_old();
     let first_start = !config::Config::path().exists();
     let mut term = setup()?;
     let mut app = App::new();
-    // setup wizard: on a brand-new install, or `zoko setup`
+    // setup wizard: on a brand-new install, or `lairz setup`
     let want_setup = args.get(1).map(|a| a == "setup").unwrap_or(false);
     if want_setup || (first_start && !app.cfg.setup_done) {
         setup::open(&mut app, setup::Mode::FirstRun);
@@ -99,6 +101,13 @@ fn main() -> io::Result<()> {
         // existing install from before setup existed: keep it as it is
         app.cfg.setup_done = true;
         app.cfg.save();
+    }
+    if migrated && app.cfg.alias.is_empty() {
+        // the old binary was ~/.local/bin/zoko: keep that command working
+        if setup::install_alias("zoko").is_ok() {
+            app.cfg.alias = "zoko".into();
+            app.cfg.save();
+        }
     }
     let res = run(&mut term, &mut app);
     teardown(&mut term)?;
@@ -114,23 +123,25 @@ fn main() -> io::Result<()> {
     Ok(())
 }
 
-/// Where `zoko update` installs the binary: `$ZOKO_BIN` or `~/.local/bin/zoko`.
+/// Where `lairz update` installs the binary: `$LAIRZ_BIN` or `~/.local/bin/lairz`.
 fn install_dest() -> std::path::PathBuf {
-    if let Ok(p) = std::env::var("ZOKO_BIN") {
-        return p.into();
+    for var in ["LAIRZ_BIN", "ZOKO_BIN"] {
+        if let Ok(p) = std::env::var(var) {
+            return p.into();
+        }
     }
     dirs::home_dir()
         .unwrap_or_else(|| ".".into())
-        .join(".local/bin/zoko")
+        .join(".local/bin/lairz")
 }
 
-/// `zoko update`: pull latest source, rebuild release, reinstall the binary.
+/// `lairz update`: pull latest source, rebuild release, reinstall the binary.
 fn cmd_update() -> io::Result<()> {
     use std::process::Command;
     let repo = update::src_dir().ok_or_else(|| {
         io::Error::other(
-            "zoko source checkout not found. Installed with Nix? run `nix profile upgrade zoko57`. \
-             Otherwise set ZOKO_SRC=/path/to/zoko57",
+            "lairz source checkout not found. Installed with Nix? run `nix profile upgrade lairz`. \
+             Otherwise set LAIRZ_SRC=/path/to/lairz",
         )
     })?;
     let dest = install_dest();
@@ -139,7 +150,7 @@ fn cmd_update() -> io::Result<()> {
     }
 
     let old = version();
-    println!("\x1b[1;31mzoko update\x1b[0m  (current v{old})");
+    println!("\x1b[1;31mlairz update\x1b[0m  (current v{old})");
 
     let step = |label: &str, c: &mut Command| -> io::Result<()> {
         println!("\x1b[2m▶ {label}\x1b[0m");
@@ -165,7 +176,7 @@ fn cmd_update() -> io::Result<()> {
         Command::new("install").args([
             "-m",
             "755",
-            repo.join("target/release/zoko").to_str().unwrap(),
+            repo.join("target/release/lairz").to_str().unwrap(),
             dest.to_str().unwrap(),
         ]),
     )?;

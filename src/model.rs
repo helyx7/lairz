@@ -42,7 +42,7 @@ pub struct Model {
     pub note: Option<String>,
 }
 
-/// On-disk model entry (`~/.config/zoko57/models.toml`).
+/// On-disk model entry (`models.toml`).
 #[derive(Serialize, Deserialize, Clone)]
 struct Entry {
     name: String,
@@ -75,7 +75,7 @@ struct ModelFile {
     model: Vec<Entry>,
 }
 
-/// The pre-profiles models file (`~/.config/zoko57/models.toml`).
+/// The pre-profiles models file (`<config>/models.toml`).
 pub fn legacy_path() -> PathBuf {
     crate::paths::config_dir().join("models.toml")
 }

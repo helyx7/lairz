@@ -1,6 +1,6 @@
 //! Themed chat launch screen + HTTP chat loop against a model's OpenAI-compatible
 //! server (llama.cpp). Replaces llama.cpp's own banner/`cli` so the whole screen
-//! is in the Zoko57 theme.
+//! is in the active theme.
 use crate::config::Config;
 use crate::model::Model;
 use std::io::{self, BufRead, Write};
