@@ -10,7 +10,7 @@
 </pre>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-0.8.0.0-ee2c2c">
+  <img alt="version" src="https://img.shields.io/badge/version-0.8.1.0-ee2c2c">
   <img alt="rust" src="https://img.shields.io/badge/rust-%E2%89%A51.88-ee2c2c?logo=rust&logoColor=white">
   <img alt="tui" src="https://img.shields.io/badge/TUI-ratatui-8c1818">
   <img alt="platform" src="https://img.shields.io/badge/linux-CachyOS%20%C2%B7%20Arch%20%C2%B7%20Fedora%20%C2%B7%20Debian%20%C2%B7%20NixOS-111111?logo=linux&logoColor=white">
@@ -142,6 +142,8 @@ Type `/` and a **command popup** opens above the input (like opencode / Claude C
 | `/skills` | (stub) |
 | `/exit` (`/quit`), `esc` | leave chat (back to menu) |
 
+While the model reasons the header shows `▍thinking…` (reasoning text is not displayed), then `▍streaming`. `esc` stops an answer. Errors are explained: server not running (`x` in the menu starts it), still loading, or timed out.
+
 **Scrolling** works like opencode / Claude Code: the transcript follows new tokens; scroll up and it stays put while the model keeps writing. A `↓ N more lines · End to jump` hint sits on the input box and a thin scrollbar on the right.
 
 **Select = copy:** click and drag over the transcript (no `Shift` needed). Releasing the mouse copies the text and a small `✓ copied N chars` toast pops up. Dragging past the top or bottom edge scrolls. A plain click or any key clears the highlight. Copy goes through the terminal (OSC 52: kitty, foot, wezterm, alacritty, ghostty) and also `wl-copy` / `xclip` / `xsel` when installed.
@@ -162,13 +164,15 @@ The logo and model name always open the transcript: scroll up (or `Home`) to see
 | chat | `⏎` | send |
 | | `/` | command popup (`↑↓` `Tab` `⏎`) |
 | | `↑` / `↓` | previous / next sent message |
-| | `Ctrl-U` | clear input |
+| | `←` `→` · `Ctrl-A` `Ctrl-E` | move cursor · line start / end |
+| | `Del` · `Ctrl-W` · `Ctrl-U` | delete forward · delete word · clear input |
+| | `esc` (while answering) | stop generation |
 | | mouse drag | select + copy |
 | | mouse wheel | scroll (lines per tick in settings) |
 | | `PgUp` / `PgDn` | scroll a page |
 | | `Shift-↑` / `Shift-↓` | scroll a line |
 | | `Home` / `End` | top / back to bottom (follow) |
-| | `esc` | back to menu |
+| | `esc` (idle) | back to menu |
 | anywhere | `F1` | keys popup |
 | | `Ctrl-C` | quit |
 

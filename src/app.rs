@@ -83,6 +83,11 @@ pub struct App {
     pub toast: Option<(String, std::time::Instant)>,
     /// highlighted row in the command popup
     pub cmd_idx: usize,
+    /// input cursor, counted in chars from the END (0 = after the last char),
+    /// so code that replaces the whole input leaves the cursor at the end
+    pub cursor_back: usize,
+    /// model is in its reasoning phase (reasoning tokens, no answer text yet)
+    pub thinking: bool,
 }
 
 /// A mouse selection from `anchor` (press) to `head` (current drag point).
@@ -161,6 +166,20 @@ pub const COMMANDS: &[Command] = &[
     Command { name: "/skills", aliases: &[], args: "", desc: "skills (stub)" },
     Command { name: "/exit", aliases: &["/quit"], args: "", desc: "leave chat (back to menu)" },
 ];
+
+/// Turn a raw HTTP error into something actionable.
+pub fn friendly_err(e: &str, port: u16) -> String {
+    let l = e.to_ascii_lowercase();
+    if l.contains("503") {
+        "error: the server is still loading the model — try again in a moment".into()
+    } else if l.contains("connection refused") || l.contains("connect error") || l.contains("os error 111") {
+        format!("error: no server on :{port} — start it from the menu (x) and try again")
+    } else if l.contains("timed out") || l.contains("timeout") {
+        "error: the server did not answer in time".into()
+    } else {
+        format!("error: {e}")
+    }
+}
 
 /// Look a typed command (name or alias) up in `COMMANDS`.
 pub fn find_command(typed: &str) -> Option<&'static Command> {
@@ -254,6 +273,8 @@ impl App {
             chat_top: std::cell::Cell::new(0),
             toast: None,
             cmd_idx: 0,
+            cursor_back: 0,
+            thinking: false,
         }
     }
 
@@ -343,18 +364,25 @@ impl App {
             while let Ok(ev) = rx.try_recv() {
                 match ev {
                     stream::Ev::Token(t) => {
+                        self.thinking = false;
                         if let Some(last) = self.msgs.last_mut() {
                             last.text.push_str(&t);
                         }
+                    }
+                    stream::Ev::Thinking => {
+                        // only an indicator; the reasoning text is not shown
+                        let empty = self.msgs.last().is_some_and(|m| m.text.is_empty());
+                        self.thinking = empty;
                     }
                     stream::Ev::Done => {
                         done = true;
                         break;
                     }
                     stream::Ev::Err(e) => {
+                        let port = self.models.get(self.chat_model).map_or(0, |m| m.port);
                         self.msgs.push(Msg {
                             role: Role::System,
-                            text: format!("error: {e}"),
+                            text: friendly_err(&e, port),
                         });
                         done = true;
                         break;
@@ -364,6 +392,7 @@ impl App {
         }
         if done {
             self.streaming = false;
+            self.thinking = false;
             self.rx = None;
         }
     }
@@ -636,6 +665,85 @@ impl App {
         }
     }
 
+    // --- input line editing (cursor aware) ---
+
+    /// Cursor position as a char index into `input`.
+    pub fn cursor(&self) -> usize {
+        let n = self.input.chars().count();
+        n - self.cursor_back.min(n)
+    }
+
+    fn byte_at(&self, char_idx: usize) -> usize {
+        self.input.char_indices().nth(char_idx).map_or(self.input.len(), |(b, _)| b)
+    }
+
+    pub fn insert_str(&mut self, t: &str) {
+        let at = self.byte_at(self.cursor());
+        self.input.insert_str(at, t);
+    }
+
+    pub fn backspace(&mut self) {
+        let c = self.cursor();
+        if c > 0 {
+            let at = self.byte_at(c - 1);
+            self.input.remove(at);
+        }
+    }
+
+    pub fn delete_forward(&mut self) {
+        let c = self.cursor();
+        if c < self.input.chars().count() {
+            let at = self.byte_at(c);
+            self.input.remove(at);
+            self.cursor_back = self.cursor_back.saturating_sub(1);
+        }
+    }
+
+    pub fn cursor_left(&mut self) {
+        if self.cursor() > 0 {
+            self.cursor_back = self.cursor_back.min(self.input.chars().count()) + 1;
+        }
+    }
+
+    pub fn cursor_right(&mut self) {
+        self.cursor_back = self.cursor_back.min(self.input.chars().count()).saturating_sub(1);
+    }
+
+    pub fn cursor_home(&mut self) {
+        self.cursor_back = self.input.chars().count();
+    }
+
+    pub fn cursor_end(&mut self) {
+        self.cursor_back = 0;
+    }
+
+    /// Ctrl-W: delete the word before the cursor (and spaces before it).
+    pub fn delete_word(&mut self) {
+        let chars: Vec<char> = self.input.chars().collect();
+        let c = self.cursor();
+        let mut i = c;
+        while i > 0 && chars[i - 1] == ' ' {
+            i -= 1;
+        }
+        while i > 0 && chars[i - 1] != ' ' {
+            i -= 1;
+        }
+        let (a, b) = (self.byte_at(i), self.byte_at(c));
+        self.input.replace_range(a..b, "");
+    }
+
+    /// Stop the answer being generated. Dropping the receiver ends the
+    /// worker thread, which closes the HTTP stream so the server stops too.
+    pub fn stop_stream(&mut self) {
+        if !self.streaming {
+            return;
+        }
+        self.rx = None;
+        self.streaming = false;
+        self.thinking = false;
+        self.sys("stopped".into());
+    }
+
     // --- input history ---
 
     /// Remember a sent line (skips repeats of the last entry).
@@ -656,6 +764,7 @@ impl App {
         };
         self.hist_idx = Some(i);
         self.input = self.history[i].clone();
+        self.cursor_back = 0;
     }
 
     pub fn history_next(&mut self) {
@@ -663,6 +772,7 @@ impl App {
             Some(i) if i + 1 < self.history.len() => {
                 self.hist_idx = Some(i + 1);
                 self.input = self.history[i + 1].clone();
+                self.cursor_back = 0;
             }
             Some(_) => {
                 self.hist_idx = None;
@@ -1003,6 +1113,48 @@ mod tests {
         a.sel = Some(Sel { anchor: (1, 3), head: (1, 0) }); // backwards drag
         assert_eq!(a.selected_text(), "seco");
         assert_eq!(slice_cols("日本語", 2, 4), "本");
+    }
+
+    #[test]
+    fn cursor_editing() {
+        let mut a = app();
+        a.insert_str("hllo");
+        a.cursor_home();
+        a.cursor_right();
+        a.insert_str("e");
+        assert_eq!(a.input, "hello");
+        a.cursor_end();
+        a.insert_str(" wörld");
+        a.cursor_left();
+        a.backspace(); // removes 'l'
+        assert_eq!(a.input, "hello wörd");
+        a.delete_forward(); // removes 'd'
+        assert_eq!(a.input, "hello wör");
+        a.cursor_end();
+        a.delete_word();
+        assert_eq!(a.input, "hello ");
+        a.delete_word();
+        assert_eq!(a.input, "");
+        a.cursor_left(); // no panic on empty
+        a.backspace();
+    }
+
+    #[test]
+    fn errors_are_friendly() {
+        assert!(friendly_err("http://x: status code 503", 8080).contains("loading"));
+        assert!(friendly_err("Connection Failed: Connect error: Connection refused (os error 111)", 8080).contains(":8080"));
+        assert_eq!(friendly_err("weird", 1), "error: weird");
+    }
+
+    #[test]
+    fn stop_stream_ends_generation() {
+        let mut a = app();
+        a.input = "q".into();
+        a.send();
+        assert!(a.streaming);
+        a.stop_stream();
+        assert!(!a.streaming && a.rx.is_none());
+        assert_eq!(a.msgs.last().unwrap().text, "stopped");
     }
 
     #[test]

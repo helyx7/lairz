@@ -581,7 +581,8 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
         Span::styled(m.label.clone(), Style::default().fg(FG)),
     ];
     if app.streaming {
-        hspans.push(Span::styled("   ▍streaming", Style::default().fg(Color::Green)));
+        let what = if app.thinking { "   ▍thinking…" } else { "   ▍streaming" };
+        hspans.push(Span::styled(what, Style::default().fg(Color::Green)));
     }
     f.render_widget(Paragraph::new(Line::from(hspans)), chunks[0]);
 
@@ -670,7 +671,8 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
 
     // input: a complete box; empty shows a rotating dim-red placeholder
     let input_line = if app.streaming {
-        Line::from(Span::styled(" … generating (Ctrl-C to quit)", Style::default().fg(DIM)))
+        let what = if app.thinking { "thinking" } else { "generating" };
+        Line::from(Span::styled(format!(" … {what}  ·  esc to stop  ·  Ctrl-C to quit"), Style::default().fg(DIM)))
     } else if app.input.is_empty() {
         let ph = crate::app::PLACEHOLDERS[app.ph_idx % crate::app::PLACEHOLDERS.len()];
         Line::from(vec![
@@ -679,13 +681,19 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
             Span::styled(ph.to_string(), Style::default().fg(Color::Rgb(96, 34, 34)).add_modifier(Modifier::ITALIC | Modifier::DIM)),
         ])
     } else {
+        // keep the cursor visible: tail of the text before it, then what fits after
+        let avail = (chunks[2].width as usize).saturating_sub(6);
+        let cur = app.cursor();
+        let b: String = app.input.chars().take(cur).collect();
+        let a: String = app.input.chars().skip(cur).collect();
+        let before = tail_fit(&b, avail);
+        let used = unicode_width::UnicodeWidthStr::width(before.as_str());
+        let after = head_fit(&a, avail.saturating_sub(used));
         Line::from(vec![
             Span::styled(" ❯ ", Style::default().fg(RED).add_modifier(Modifier::BOLD)),
-            Span::styled(
-                tail_fit(&app.input, (chunks[2].width as usize).saturating_sub(6)),
-                Style::default().fg(WHITE),
-            ),
+            Span::styled(before, Style::default().fg(WHITE)),
             Span::styled("▌", Style::default().fg(RED_DIM)),
+            Span::styled(after, Style::default().fg(WHITE)),
         ])
     };
     let mut input_block = Block::default()
@@ -811,6 +819,18 @@ pub fn tail_fit(s: &str, w: usize) -> String {
     out.into_iter().rev().collect()
 }
 
+/// First part of `s` that fits in `w` columns.
+pub fn head_fit(s: &str, w: usize) -> String {
+    use unicode_width::UnicodeWidthChar;
+    let mut used = 0;
+    s.chars()
+        .take_while(|c| {
+            used += c.width().unwrap_or(0);
+            used <= w
+        })
+        .collect()
+}
+
 /// A small horizontal meter: filled red, empty dim.
 fn bar(frac: f64, width: usize) -> Span<'static> {
     let frac = frac.clamp(0.0, 1.0);
@@ -892,5 +912,7 @@ mod tests {
         assert_eq!(tail_fit("abcdef", 3), "def");
         assert_eq!(tail_fit("ab", 5), "ab");
         assert_eq!(tail_fit("日本語", 4), "本語");
+        assert_eq!(head_fit("abcdef", 3), "abc");
+        assert_eq!(head_fit("日本語", 5), "日本");
     }
 }
