@@ -107,6 +107,8 @@ pub struct App {
     pub edit_file: Option<std::path::PathBuf>,
     /// cursor blink phase restarts here on every key (cursor solid while typing)
     pub blink_epoch: std::time::Instant,
+    /// first Esc while the model answers; a second one within ESC_WINDOW_MS stops it
+    pub esc_at: Option<std::time::Instant>,
 }
 
 /// What the active profile looks like: header title, generated block logo,
@@ -153,6 +155,8 @@ pub struct Ghost {
 pub const FADE_MS: u128 = 420;
 /// Cursor blink half-period.
 pub const BLINK_MS: u128 = 530;
+/// Two Esc presses within this window interrupt the answer.
+pub const ESC_WINDOW_MS: u128 = 3000;
 
 /// A mouse selection from `anchor` (press) to `head` (current drag point).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -396,6 +400,7 @@ impl App {
             prof_copy: None,
             edit_file: None,
             blink_epoch: std::time::Instant::now(),
+            esc_at: None,
         }
     }
 
@@ -923,6 +928,24 @@ impl App {
         }
     }
 
+    /// Waiting for the second Esc?
+    pub fn esc_armed(&self) -> bool {
+        self.esc_at.is_some_and(|t| t.elapsed().as_millis() < ESC_WINDOW_MS)
+    }
+
+    /// Esc while answering: the first press arms, the second (within the
+    /// window) interrupts. Returns true if it interrupted.
+    pub fn esc_while_streaming(&mut self) -> bool {
+        if self.esc_armed() {
+            self.esc_at = None;
+            self.stop_stream();
+            true
+        } else {
+            self.esc_at = Some(std::time::Instant::now());
+            false
+        }
+    }
+
     /// Stop the answer being generated. Dropping the receiver ends the
     /// worker thread, which closes the HTTP stream so the server stops too.
     pub fn stop_stream(&mut self) {
@@ -932,7 +955,7 @@ impl App {
         self.rx = None;
         self.streaming = false;
         self.thinking = false;
-        self.sys("stopped".into());
+        self.sys("interrupted".into());
     }
 
     // --- input history ---
@@ -1358,6 +1381,23 @@ mod tests {
     }
 
     #[test]
+    fn double_esc_interrupts() {
+        let mut a = app();
+        a.input = "q".into();
+        a.send();
+        assert!(!a.esc_while_streaming()); // first press only arms
+        assert!(a.streaming && a.esc_armed());
+        assert!(a.esc_while_streaming()); // second press stops
+        assert!(!a.streaming);
+        // an old first press (> window) does not count
+        a.input = "q".into();
+        a.send();
+        a.esc_at = Some(std::time::Instant::now() - std::time::Duration::from_millis(3500));
+        assert!(!a.esc_while_streaming());
+        assert!(a.streaming);
+    }
+
+    #[test]
     fn stop_stream_ends_generation() {
         let mut a = app();
         a.input = "q".into();
@@ -1365,7 +1405,7 @@ mod tests {
         assert!(a.streaming);
         a.stop_stream();
         assert!(!a.streaming && a.rx.is_none());
-        assert_eq!(a.msgs.last().unwrap().text, "stopped");
+        assert_eq!(a.msgs.last().unwrap().text, "interrupted");
     }
 
     #[test]

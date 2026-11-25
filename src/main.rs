@@ -479,8 +479,10 @@ fn handle_chat_key(app: &mut App, k: KeyEvent) {
                 app.ph_idx = app.ph_idx.wrapping_add(1);
             }
         }
-        // esc stops a running answer first; otherwise back to the menu
-        KeyCode::Esc if app.streaming => app.stop_stream(),
+        // while answering: esc twice (within 3 s) interrupts; idle: back to the menu
+        KeyCode::Esc if app.streaming => {
+            app.esc_while_streaming();
+        }
         KeyCode::Esc => app.screen = Screen::Menu,
         // cursor movement / editing
         KeyCode::Left if !app.streaming => app.cursor_left(),

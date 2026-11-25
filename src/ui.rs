@@ -582,25 +582,12 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(1),
+            Constraint::Length(0), // (no header: the info line below says it all)
             Constraint::Min(0),
             Constraint::Length(3),
-            Constraint::Length(1), // model · backend · effort
+            Constraint::Length(1), // model · backend · effort        hints
         ])
         .split(area);
-
-    // header
-    let mut hspans = title_spans(&app.look, " ");
-    hspans.extend([
-        Span::styled(" ", Style::default()),
-        Span::styled("❯ ", Style::default().fg(th().dim)),
-        Span::styled(m.label.clone(), Style::default().fg(FG)),
-    ]);
-    if app.streaming {
-        let what = if app.thinking { "   ▍thinking…" } else { "   ▍streaming" };
-        hspans.push(Span::styled(what, Style::default().fg(Color::Green)));
-    }
-    f.render_widget(Paragraph::new(Line::from(hspans)), chunks[0]);
 
     let body = chunks[1];
     let w = body.width.saturating_sub(2) as usize;
@@ -688,7 +675,7 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
     // input: a complete box; empty shows a rotating dim-red placeholder
     let input_line = if app.streaming {
         let what = if app.thinking { "thinking" } else { "generating" };
-        Line::from(Span::styled(format!(" … {what}  ·  esc to stop  ·  Ctrl-C to quit"), Style::default().fg(DIM)))
+        Line::from(Span::styled(format!(" … {what}  ·  esc esc to interrupt  ·  Ctrl-C to quit"), Style::default().fg(DIM)))
     } else if app.input.is_empty() && app.ghost_now().is_none() {
         let ph = crate::app::PLACEHOLDERS[app.ph_idx % crate::app::PLACEHOLDERS.len()];
         Line::from(vec![
@@ -738,7 +725,7 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
     }
     f.render_widget(Paragraph::new(input_line).block(input_block), chunks[2]);
 
-    // under the input: full model name · backend · effort (clean, one line)
+    // under the input: full model name · backend · effort (left), hints (right)
     let info = Line::from(vec![
         Span::styled(format!("  {}", m.label), Style::default().fg(FG)),
         Span::styled(format!("  ·  {}", m.backend.tag()), Style::default().fg(DIM)),
@@ -746,6 +733,25 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
         Span::styled(app.cfg.effort.clone(), Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
     ]);
     f.render_widget(Paragraph::new(info), chunks[3]);
+    let hint = if app.streaming && app.esc_armed() {
+        Line::from(vec![
+            Span::styled("esc", Style::default().fg(WHITE).add_modifier(Modifier::BOLD)),
+            Span::styled(" again to interrupt  ", Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
+        ])
+    } else if app.streaming {
+        Line::from(vec![
+            Span::styled("esc esc", Style::default().fg(FG)),
+            Span::styled(" to interrupt  ", Style::default().fg(DIM)),
+        ])
+    } else {
+        Line::from(vec![
+            Span::styled("/", Style::default().fg(FG)),
+            Span::styled(" commands  ·  ", Style::default().fg(DIM)),
+            Span::styled("esc", Style::default().fg(FG)),
+            Span::styled(" menu  ", Style::default().fg(DIM)),
+        ])
+    };
+    f.render_widget(Paragraph::new(hint.right_aligned()), chunks[3]);
     draw_palette(f, chunks[2], app);
 }
 
