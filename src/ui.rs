@@ -253,24 +253,34 @@ fn draw_menu(f: &mut Frame, area: Rect, app: &App) {
 }
 
 /// (name, value, hint) for every settings field, in `settings_adjust` order.
-/// Shared by the settings screen and the in-chat settings modal.
-fn setting_rows(c: &crate::config::Config) -> Vec<(&'static str, String, &'static str)> {
+/// Context and threads belong to one model's server (`App::settings_model`).
+fn setting_rows(app: &App) -> Vec<(&'static str, String, String)> {
+    let c = &app.cfg;
+    let m = app.settings_model().map(|i| &app.models[i]);
+    let short: String = m.map_or(String::new(), |m| {
+        let l: String = m.label.chars().take(22).collect();
+        if m.label.chars().count() > 22 { format!("{l}…") } else { l }
+    });
+    let srv = |v: Option<u32>| v.map_or("server".to_string(), |v| v.to_string());
+    let (ctx, thr) = match m {
+        Some(m) => (srv(m.ctx), srv(m.threads)),
+        None => ("-".into(), "-".into()),
+    };
     vec![
-        ("effort", c.effort.clone(), "low · medium · high"),
-        ("context", c.ctx.to_string(), "tokens"),
-        ("threads", c.threads.to_string(), "CPU threads"),
-        ("temperature", format!("{:.2}", c.temp), ""),
-        ("reasoning", c.reasoning.clone(), "on · off · auto"),
-        ("color", c.color.clone(), "on · off · auto"),
-        ("wheel scroll", c.scroll_lines.to_string(), "lines per tick"),
-        ("update check", c.update_check.clone(), "on · off (at start)"),
-        ("think preview", c.think_preview.clone(), "mini · medium · off"),
-        ("art size", c.art_size.clone(), "compact · large"),
+        ("effort", c.effort.clone(), "thinking: ~1k · ~8k · no limit".into()),
+        ("context", ctx, format!("tokens · {short}")),
+        ("threads", thr, format!("CPU threads · {short}")),
+        ("temperature", format!("{:.2}", c.temp), String::new()),
+        ("reasoning", c.reasoning.clone(), "on · off · auto (server default)".into()),
+        ("wheel scroll", c.scroll_lines.to_string(), "lines per tick".into()),
+        ("update check", c.update_check.clone(), "on · off (at start)".into()),
+        ("think preview", c.think_preview.clone(), "mini · medium · off".into()),
+        ("art size", c.art_size.clone(), "compact · large".into()),
     ]
 }
 
 fn draw_settings(f: &mut Frame, area: Rect, app: &App) {
-    let rows = setting_rows(&app.cfg);
+    let rows = setting_rows(app);
     let mut lines: Vec<Line> = vec![title("SETTINGS"), Line::from("")];
     for (i, (name, val, hint)) in rows.iter().enumerate() {
         let sel = app.settings_idx == i;
@@ -693,8 +703,8 @@ fn draw_settings_modal(f: &mut Frame, area: Rect, app: &App) {
     // fade what is behind the popup (terminal "blur")
     blur(f, area);
 
-    let rows = setting_rows(&app.cfg);
-    let w = 52u16;
+    let rows = setting_rows(app);
+    let w = 70u16.min(area.width); // room for the model name in the hints
     let h = (rows.len() as u16) + 4;
     let rect = centered_rect(w, h, area);
     f.render_widget(Clear, rect);
