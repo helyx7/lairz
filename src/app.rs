@@ -125,19 +125,18 @@ pub fn image_mime(path: &str) -> Option<&'static str> {
     })
 }
 
-pub struct StatsCache {
-    pub gpus: Vec<stats::Gpu>,
-    pub servers: Vec<(String, String)>,
-    pub sizes: Vec<(String, String, bool)>, // (label, size, exists)
-}
-
 pub struct App {
     pub cfg: Config,
     pub models: Vec<Model>,
     pub screen: Screen,
     pub menu_idx: usize,
     pub settings_idx: usize,
-    pub stats: Option<StatsCache>,
+    /// latest system snapshot (stats screen)
+    pub stats: Option<crate::sampler::Snapshot>,
+    /// background sampler, alive only while the stats screen is open
+    stats_rx: Option<std::sync::mpsc::Receiver<crate::sampler::Snapshot>>,
+    /// this month's answers, for the servers' average speeds
+    pub stats_recent: Vec<crate::usage::Entry>,
     pub status: String,
     pub launch: Option<usize>,
     pub quit: bool,
@@ -220,6 +219,8 @@ pub struct App {
     pub usage_now: Option<(u64, u64)>,
     /// speed of the last answer (tokens per second)
     pub last_tps: Option<f64>,
+    /// prompt processing speed of the last answer (tokens/s)
+    pub last_pp: Option<f64>,
     /// context used by the last turn (prompt + answer tokens)
     pub last_ctx: Option<u64>,
     /// the chat model's context window (from llama-server /props)
@@ -252,8 +253,7 @@ pub struct App {
     // --- stats: system chart (one sample per second while Stats is open) ---
     pub cpu_hist: std::collections::VecDeque<f64>,
     pub gpu_hist: std::collections::VecDeque<f64>,
-    cpu_prev: Option<(u64, u64)>,
-    last_sample: Option<std::time::Instant>,
+
 }
 
 /// What the active profile looks like: header title, generated block logo,
@@ -651,6 +651,8 @@ impl App {
             menu_idx: 0,
             settings_idx: 0,
             stats: None,
+            stats_rx: None,
+            stats_recent: Vec::new(),
             status: String::new(),
             launch: None,
             quit: false,
@@ -698,6 +700,7 @@ impl App {
             anim_epoch: std::time::Instant::now(),
             usage_now: None,
             last_tps: None,
+            last_pp: None,
             last_ctx: None,
             ctx_size: None,
             last_usage: None,
@@ -715,8 +718,7 @@ impl App {
             usage_year: 0,
             cpu_hist: std::collections::VecDeque::new(),
             gpu_hist: std::collections::VecDeque::new(),
-            cpu_prev: None,
-            last_sample: None,
+
         }
     }
 
@@ -749,6 +751,7 @@ impl App {
         self.chat_modal = false;
         self.scroll_top = None;
         self.last_tps = None;
+        self.last_pp = None;
         self.last_ctx = None;
         self.ctx_size = None;
         self.last_usage = None;
@@ -852,7 +855,12 @@ impl App {
                         }
                     }
                     stream::Ev::Usage(p, c) => self.usage_now = Some((p, c)),
-                    stream::Ev::Speed(t) => self.last_tps = Some(t),
+                    stream::Ev::Speed(t, pp) => {
+                        self.last_tps = Some(t);
+                        if pp > 0.0 {
+                            self.last_pp = Some(pp);
+                        }
+                    }
                     stream::Ev::Done => {
                         done = true;
                         break;
@@ -1541,6 +1549,7 @@ impl App {
                 completion,
                 est,
                 tps: self.last_tps.unwrap_or(0.0),
+                pp: self.last_pp.unwrap_or(0.0),
                 ctx: self.ctx_size.unwrap_or(0),
             });
         }
@@ -1962,34 +1971,38 @@ impl App {
         self.load_usage();
     }
 
+    /// Stats screen: start the background sampler if needed and take the
+    /// snapshots it sent (one per second; the charts get one point each).
     pub fn refresh_stats(&mut self) {
-        // reuse the sizes computed once at startup; only GPU+servers are live
-        let sizes = self
-            .models
-            .iter()
-            .enumerate()
-            .map(|(i, m)| {
-                let (sz, ex) = &self.sizes[i];
-                (m.label.clone(), sz.clone(), *ex)
-            })
-            .collect();
-        let gpus = stats::gpus();
-        // chart samples, at most one per ~second
-        if self.last_sample.is_none_or(|t| t.elapsed().as_millis() >= 900) {
-            self.last_sample = Some(std::time::Instant::now());
-            if let Some(now) = stats::cpu_times() {
-                if let Some(prev) = self.cpu_prev {
-                    push_capped(&mut self.cpu_hist, stats::cpu_percent(prev, now));
-                    let g = gpus.first().and_then(|g| g.util.parse::<f64>().ok());
-                    if let Some(g) = g {
-                        push_capped(&mut self.gpu_hist, g);
-                    }
+        if self.stats_rx.is_none() {
+            self.stats_recent = crate::usage::load(&crate::usage::month_of(crate::usage::now()));
+            let targets = self.models.iter().map(|m| crate::sampler::Target { port: m.port }).collect();
+            self.stats_rx = Some(crate::sampler::spawn(targets));
+        }
+        let mut got = false;
+        while let Some(snap) = self.stats_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            if self.stats.is_some() {
+                // the first snapshot has no rates yet
+                push_capped(&mut self.cpu_hist, snap.cpu.total);
+                if let Some(g) = snap.gpus.first() {
+                    push_capped(&mut self.gpu_hist, g.util);
                 }
-                self.cpu_prev = Some(now);
+            }
+            self.stats = Some(snap);
+            got = true;
+        }
+        if got {
+            if let Some(s) = &self.stats {
+                for (i, m) in self.models.iter().enumerate() {
+                    self.running[i] = s.servers.contains_key(&m.port);
+                }
             }
         }
-        self.stats = Some(StatsCache { gpus, servers: stats::servers(), sizes });
-        self.refresh_running();
+    }
+
+    /// Leaving the stats screen: stop the sampler (its thread ends).
+    pub fn stop_stats(&mut self) {
+        self.stats_rx = None;
     }
 
     /// The model whose server settings (context, threads) the settings page
@@ -2583,7 +2596,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         a.rx = Some(rx);
         tx.send(stream::Ev::Token("Hi".into())).unwrap();
-        tx.send(stream::Ev::Speed(10.25)).unwrap();
+        tx.send(stream::Ev::Speed(10.25, 300.0)).unwrap();
         tx.send(stream::Ev::Done).unwrap();
         a.drain_stream();
         assert_eq!(a.last_tps, Some(10.25));

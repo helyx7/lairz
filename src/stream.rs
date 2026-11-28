@@ -10,8 +10,8 @@ pub enum Ev {
     Thinking(String),
     /// token counts from the final chunk (prompt, completion)
     Usage(u64, u64),
-    /// generation speed from llama-server `timings` (tokens per second)
-    Speed(f64),
+    /// speeds from llama-server `timings`: (generation, prompt) tokens/s
+    Speed(f64, f64),
     Done,
     Err(String),
 }
@@ -40,7 +40,8 @@ pub fn spawn(url: String, body: String) -> Receiver<Ev> {
                                 let _ = tx.send(Ev::Usage(n("prompt_tokens"), n("completion_tokens")));
                             }
                             if let Some(tps) = v["timings"]["predicted_per_second"].as_f64().filter(|t| *t > 0.0) {
-                                let _ = tx.send(Ev::Speed(tps));
+                                let pp = v["timings"]["prompt_per_second"].as_f64().unwrap_or(0.0);
+                                let _ = tx.send(Ev::Speed(tps, pp));
                             }
                             let delta = &v["choices"][0]["delta"];
                             let sent = if let Some(t) = delta["content"].as_str().filter(|t| !t.is_empty()) {
