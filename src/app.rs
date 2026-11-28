@@ -221,6 +221,10 @@ pub struct App {
     pub last_tps: Option<f64>,
     /// prompt processing speed of the last answer (tokens/s)
     pub last_pp: Option<f64>,
+    /// the chat's server is still loading
+    pub loading: Option<Loading>,
+    /// a message waits for the server to be ready
+    pub send_when_ready: bool,
     /// context used by the last turn (prompt + answer tokens)
     pub last_ctx: Option<u64>,
     /// the chat model's context window (from llama-server /props)
@@ -320,6 +324,15 @@ pub enum PickKind {
     Profile,
     Export,
     Skill,
+}
+
+/// A model server that is still loading (chat screen).
+pub struct Loading {
+    pub rx: std::sync::mpsc::Receiver<crate::loader::LoadEv>,
+    pub since: std::time::Instant,
+    pub pct: u8,
+    pub retries: u8,
+    pub failed: bool,
 }
 
 /// Rows in the reasoning panel: effort, reasoning, low limit, medium limit.
@@ -701,6 +714,8 @@ impl App {
             usage_now: None,
             last_tps: None,
             last_pp: None,
+            loading: None,
+            send_when_ready: false,
             last_ctx: None,
             ctx_size: None,
             last_usage: None,
@@ -761,13 +776,65 @@ impl App {
         if self.models[idx].unit.is_some() && !self.running.get(idx).copied().unwrap_or(false) {
             self.start_unit(idx, "start");
         }
+        // not answering yet: watch it load, so the chat can show progress
+        self.loading = None;
+        self.send_when_ready = false;
+        let m = &self.models[idx];
+        // only a server with a unit we can start "loads"; without one a down
+        // server stays an error on send ("no server on :port")
+        if m.backend == crate::model::Backend::LlamaCpp && m.unit.is_some() && !crate::loader::ready(m.port) {
+            let need = stats::file_bytes(&m.path) + m.mmproj.as_deref().map_or(0, stats::file_bytes);
+            self.loading = Some(Loading {
+                rx: crate::loader::spawn(m.port, need),
+                since: std::time::Instant::now(),
+                pct: 0,
+                retries: 0,
+                failed: false,
+            });
+        }
         self.msgs.push(Msg::new(Role::System, String::new())); // welcome marker; renderer shows the logo
         self.screen = Screen::Chat;
+    }
+
+    /// Take the loading watcher's news; send a held message once ready.
+    pub fn poll_loading(&mut self) {
+        use crate::loader::LoadEv;
+        let Some(l) = &mut self.loading else { return };
+        let mut ready = false;
+        while let Ok(ev) = l.rx.try_recv() {
+            match ev {
+                LoadEv::Progress(p) => l.pct = p,
+                LoadEv::Retry => {
+                    l.retries += 1;
+                    l.pct = 0;
+                }
+                LoadEv::Ready => ready = true,
+                LoadEv::Failed => l.failed = true,
+            }
+        }
+        if ready {
+            let secs = l.since.elapsed().as_secs_f32();
+            self.loading = None;
+            self.refresh_running();
+            self.toast(format!("✓ model ready ({secs:.0} s)"));
+            if self.send_when_ready {
+                self.send_when_ready = false;
+                self.send();
+            }
+        }
     }
 
     /// Send the current input as a chat turn (starts streaming).
     pub fn send(&mut self) {
         if self.streaming {
+            return;
+        }
+        if self.loading.as_ref().is_some_and(|l| !l.failed) {
+            // keep the text; it goes out by itself once the model is ready
+            if !self.input.trim().is_empty() {
+                self.send_when_ready = true;
+                self.toast("⏳ sends when the model is ready");
+            }
             return;
         }
         let text = self.input.trim().to_string();

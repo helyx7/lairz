@@ -1641,6 +1641,37 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
             .right_aligned(),
         );
     }
+    // the server is still loading: progress on the input's top line
+    if let Some(l) = &app.loading {
+        let secs = l.since.elapsed().as_secs();
+        let spin = ["◐", "◓", "◑", "◒"][(app.anim_epoch.elapsed().as_millis() / 150 % 4) as usize];
+        let title = if l.failed {
+            Line::from(vec![
+                Span::styled(" ✗ ", Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
+                Span::styled(format!("{} did not start ({secs} s) · check x / R in the menu ", m.label), Style::default().fg(th().accent)),
+            ])
+        } else {
+            let w = 16usize;
+            let fill = (l.pct as usize * w).div_ceil(100).min(w);
+            let mut v = vec![
+                Span::styled(format!(" {spin} "), Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
+                Span::styled("loading ", Style::default().fg(FG)),
+                Span::styled(m.label.clone(), Style::default().fg(WHITE).add_modifier(Modifier::BOLD)),
+                Span::styled("  ", Style::default()),
+                Span::styled("█".repeat(fill), Style::default().fg(th().accent)),
+                Span::styled("░".repeat(w - fill), Style::default().fg(th().dim)),
+                Span::styled(format!(" {:>2}%  {secs} s ", l.pct), Style::default().fg(FG)),
+            ];
+            if l.retries > 0 {
+                v.push(Span::styled(format!("· retry {} ", l.retries), Style::default().fg(Color::Rgb(230, 190, 80))));
+            }
+            if app.send_when_ready {
+                v.push(Span::styled("· your message goes out when ready ", Style::default().fg(DIM)));
+            }
+            Line::from(v)
+        };
+        input_block = input_block.title_top(title);
+    }
     f.render_widget(Paragraph::new(input_line).block(input_block), chunks[2]);
 
     // under the input: full model name · backend · effort (left), hints (right)
@@ -1812,7 +1843,7 @@ fn draw_toast(f: &mut Frame, area: Rect, app: &App) {
     let ok = !msg.starts_with('✗');
     // split the icon from the text so they can be styled apart
     let (icon, text) = match msg.split_once(' ') {
-        Some((i, t)) if i == "✓" || i == "✗" => (i.to_string(), t.to_string()),
+        Some((i, t)) if i == "✓" || i == "✗" || i == "⏳" => (i.to_string(), t.to_string()),
         _ => (if ok { "✓".into() } else { "✗".into() }, msg.clone()),
     };
     let w = (text.width() as u16 + 8).min(area.width.saturating_sub(2));

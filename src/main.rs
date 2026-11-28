@@ -12,6 +12,7 @@ mod memory;
 mod model;
 mod paths;
 mod profile;
+mod loader;
 mod sampler;
 mod server;
 mod setup;
@@ -229,6 +230,15 @@ fn run(term: &mut Term, app: &mut App) -> io::Result<()> {
             app.drain_stream();
         }
 
+        // chat: a loading server's progress (and a held message)
+        if app.loading.is_some() {
+            if app.screen == Screen::Chat {
+                app.poll_loading();
+            } else {
+                app.loading = None; // left the chat: stop watching
+                app.send_when_ready = false;
+            }
+        }
         // stats: take the sampler's snapshots; stop it on other screens
         if app.screen == Screen::Stats {
             app.refresh_stats();
@@ -245,6 +255,8 @@ fn run(term: &mut Term, app: &mut App) -> io::Result<()> {
             16 // toast sliding: ~60 fps
         } else if app.toast.is_some() {
             100
+        } else if app.loading.is_some() {
+            120 // loading bar + spinner
         } else if app.screen == Screen::Stats {
             200 // pick up each 1 s snapshot quickly
         } else if matches!(app.screen, Screen::Chat | Screen::Wizard) {
