@@ -1,5 +1,5 @@
 //! Art shown next to the logo: a built-in library (the original skull plus
-//! 19 more in the same block style) and import of personal art from a text
+//! 20 more in the same block style) and import of personal art from a text
 //! file or an image. Everything is fitted to the skull's box so layouts
 //! never break: at most `MAX_ROWS` × `MAX_COLS`, aspect ratio kept.
 use unicode_width::UnicodeWidthStr;
@@ -278,9 +278,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn library_has_20_pieces_that_fit() {
+    fn library_has_21_pieces_that_fit() {
         let lib = library();
-        assert_eq!(lib.len(), 20);
+        assert_eq!(lib.len(), 21);
         assert_eq!(lib[0].rows, SKULL.lines().collect::<Vec<_>>());
         let mut ids = std::collections::HashSet::new();
         for p in &lib {

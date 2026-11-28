@@ -848,7 +848,11 @@ fn draw_picker(f: &mut Frame, area: Rect, app: &App) {
                 lines.push(Line::from(vec![
                     Span::styled(sel_row(on), Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
                     Span::styled(if *slug == app.cfg.profile { "★ " } else { "  " }, Style::default().fg(Color::Rgb(230, 190, 80))),
-                    Span::styled(format!("{:<12}", pr.title), row_style(on)),
+                    if slug == crate::profile::DEFAULT {
+                        Span::styled(format!("◭ {:<10}", pr.title.to_lowercase()), Style::default().fg(Color::Rgb(140, 140, 140)))
+                    } else {
+                        Span::styled(format!("{:<12}", pr.title), row_style(on))
+                    },
                     Span::styled(format!("{} · {}", pr.theme_name(), pr.art_name()), Style::default().fg(DIM)),
                 ]));
             }
