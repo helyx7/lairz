@@ -189,14 +189,20 @@ fn file(slug: &str) -> PathBuf {
 }
 
 pub fn load(slug: &str) -> Option<Profile> {
-    let s = std::fs::read_to_string(file(slug)).ok()?;
-    toml::from_str(&s).ok()
+    read(slug).ok().flatten()
+}
+
+/// Like `load`, but tells a missing file (Ok(None)) from one that does not
+/// parse (Err), so a broken profile.toml is never replaced by defaults.
+pub fn read(slug: &str) -> Result<Option<Profile>, String> {
+    let Ok(s) = std::fs::read_to_string(file(slug)) else { return Ok(None) };
+    toml::from_str(&s).map(Some).map_err(|e: toml::de::Error| format!("profile.toml: {}", e.message().trim().replace('\n', ", ")))
 }
 
 pub fn save(slug: &str, p: &Profile) -> Result<(), String> {
     std::fs::create_dir_all(dir(slug)).map_err(|e| e.to_string())?;
     let s = toml::to_string_pretty(p).map_err(|e| e.to_string())?;
-    std::fs::write(file(slug), s).map_err(|e| e.to_string())
+    crate::paths::write_atomic(&file(slug), s.as_bytes()).map_err(|e| e.to_string())
 }
 
 /// Profiles on disk, oldest first (by folder creation order = name order of
@@ -291,6 +297,11 @@ pub fn delete(slug: &str) -> Result<(), String> {
 /// look; a brand-new install gets a "lairz" profile. Old files are left
 /// untouched. Returns the active slug.
 pub fn ensure(cfg: &Config) -> String {
+    // the active profile.toml exists but does not parse: keep it active
+    // (load_profile says so) instead of skipping or recreating it
+    if !cfg.profile.is_empty() && read(&cfg.profile).is_err() {
+        return cfg.profile.clone();
+    }
     let all = list();
     if all.is_empty() {
         let legacy = crate::model::legacy_path();
@@ -300,6 +311,9 @@ pub fn ensure(cfg: &Config) -> String {
             ("lairz".to_string(), Profile::fresh())
         };
         p.settings = Settings::from_cfg(cfg);
+        if file(&slug).is_file() {
+            return slug; // there but broken: never write over it
+        }
         if save(&slug, &p).is_ok() {
             if legacy.is_file() {
                 let _ = std::fs::copy(&legacy, models_path(&slug));

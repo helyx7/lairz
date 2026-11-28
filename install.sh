@@ -4,6 +4,8 @@
 # Works on Arch / CachyOS / Manjaro / EndeavourOS, Fedora / RHEL-likes,
 # Debian / Ubuntu / Mint / Pop, openSUSE, Void, Alpine, Gentoo.
 # On NixOS, use the flake instead (this script tells you how).
+# macOS (Apple Silicon or Intel): Xcode Command Line Tools + Homebrew;
+# llama.cpp comes from `brew install llama.cpp`.
 #
 # usage:  ./install.sh [--no-deps] [--dry-run] [--prefix DIR] [--src DIR]
 #   --no-deps   do not install system packages (you have rust + git + a C compiler)
@@ -50,14 +52,18 @@ red "LairZ installer"
 # ---- distro detection ------------------------------------------------------
 ID="unknown"; ID_LIKE=""
 OS_RELEASE="${LAIRZ_OS_RELEASE:-/etc/os-release}"   # override only for testing
-if [ -r "$OS_RELEASE" ]; then
+UNAME="${LAIRZ_UNAME:-$(uname -s)}"                   # override only for testing
+if [ "$UNAME" = Darwin ]; then
+  ID="macos"; PRETTY_NAME="macOS $(sw_vers -productVersion 2>/dev/null || true) ($(uname -m))"
+elif [ -r "$OS_RELEASE" ]; then
   # shellcheck disable=SC1090
   . "$OS_RELEASE"
 fi
 family="unknown"
 for id in ${ID:-} ${ID_LIKE:-}; do
   case "$id" in
-    nixos)                                   family=nix ;;
+    macos)                                   family=macos ;;
+    nixos)                                  family=nix ;;
     arch|cachyos|manjaro|endeavouros|garuda) family=arch ;;
     fedora|rhel|centos|rocky|almalinux|nobara) family=fedora ;;
     debian|ubuntu|linuxmint|pop|elementary|zorin|kali) family=debian ;;
@@ -101,16 +107,34 @@ install_pkgs() {
     void)   run $SUDO xbps-install -Sy rust cargo git gcc ;;
     alpine) run $SUDO apk add rust cargo git build-base curl ;;
     gentoo) run $SUDO emerge --noreplace dev-lang/rust-bin dev-vcs/git ;;
+    macos)  : ;;  # git + clang: Xcode Command Line Tools (checked above); rust: rustup below
     *)      warn "unknown distro: install git and a C compiler yourself; rust comes from rustup" ;;
   esac
 }
 
-ver_ge() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -n1)" = "$2" ]; }
+ver_ge() {
+  if [ "$family" != macos ]; then
+    [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -n1)" = "$2" ]
+  else
+    # older macOS sort has no -V: compare MAJOR.MINOR numerically
+    local a="${1%%-*}" b="${2%%-*}" a1 a2 b1 b2
+    a1="${a%%.*}"; a2="${a#*.}"; a2="${a2%%.*}"
+    b1="${b%%.*}"; b2="${b#*.}"; b2="${b2%%.*}"
+    [ "$a1" -gt "$b1" ] || { [ "$a1" -eq "$b1" ] && [ "$a2" -ge "$b2" ]; }
+  fi
+}
 rust_ok() {
   have cargo && have rustc || return 1
   local v; v="$(rustc --version | cut -d' ' -f2)"
   ver_ge "$v" "$MIN_RUST"
 }
+
+# macOS: /usr/bin/git and cc exist even without the Command Line Tools (they
+# only open the installer), so ask xcode-select whether they are really there
+if [ "$family" = macos ] && ! xcode-select -p >/dev/null 2>&1; then
+  if [ "$DEPS" = 1 ]; then run xcode-select --install || true; fi
+  [ "$DRY" = 1 ] || die "install the Xcode Command Line Tools (xcode-select --install), then run this again"
+fi
 
 if [ "$DEPS" = 1 ]; then
   if rust_ok && have git && { have cc || have gcc || have clang; }; then
@@ -139,6 +163,17 @@ if ! rust_ok; then
   [ "$DRY" = 1 ] || rust_ok || die "rust >= $MIN_RUST still missing"
 fi
 have git || [ "$DRY" = 1 ] || die "git is missing"
+
+# macOS: the model server comes from Homebrew (Metal build)
+if [ "$family" = macos ] && [ "$DEPS" = 1 ]; then
+  if have llama-server; then
+    ok "llama.cpp already present ($(command -v llama-server))"
+  elif have brew; then
+    run brew install llama.cpp
+  else
+    warn "Homebrew not found: install it from https://brew.sh, then: brew install llama.cpp"
+  fi
+fi
 
 # ---- source ----------------------------------------------------------------
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -169,7 +204,11 @@ fi
 case ":$PATH:" in
   *":$PREFIX:"*) ;;
   *) warn "$PREFIX is not in PATH. Add it:"
-     echo "   bash/zsh:  echo 'export PATH=\"$PREFIX:\$PATH\"' >> ~/.profile"
+     if [ "$family" = macos ]; then
+       echo "   zsh:       echo 'export PATH=\"$PREFIX:\$PATH\"' >> ~/.zprofile"
+     else
+       echo "   bash/zsh:  echo 'export PATH=\"$PREFIX:\$PATH\"' >> ~/.profile"
+     fi
      echo "   fish:      fish_add_path $PREFIX" ;;
 esac
 
@@ -184,5 +223,13 @@ Next:
   lairz setup          run the setup again
   lairz update         pull + rebuild + reinstall
 Models: ~/.config/lairz/profiles/<profile>/models.toml (edit with m in the profile manager).
-Chat needs a llama.cpp server (llama-server) per model; GPU stats need nvidia-smi (optional).
 EOF
+if [ "$family" = macos ]; then
+  cat <<'EOF'
+Chat needs a llama.cpp server (llama-server) per model, run as a launchd agent:
+  ~/Library/LaunchAgents/<label>.plist (example: examples/com.lairz.llama-server.plist),
+  then set unit = "<label>" for that model in models.toml.
+EOF
+else
+  echo "Chat needs a llama.cpp server (llama-server) per model; GPU stats need nvidia-smi (optional)."
+fi

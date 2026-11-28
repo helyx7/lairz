@@ -9,7 +9,7 @@
 </pre>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-1.16.0.0-ee2c2c">
+  <img alt="version" src="https://img.shields.io/badge/version-1.17.0.0-ee2c2c">
   <img alt="rust" src="https://img.shields.io/badge/rust-%E2%89%A51.88-ee2c2c?logo=rust&logoColor=white">
   <img alt="tui" src="https://img.shields.io/badge/TUI-ratatui-8c1818">
   <img alt="platform" src="https://img.shields.io/badge/linux-CachyOS%20%C2%B7%20Arch%20%C2%B7%20Fedora%20%C2%B7%20Debian%20%C2%B7%20NixOS-111111?logo=linux&logoColor=white">
@@ -22,9 +22,13 @@ start and stop their servers, and watch your GPU and token usage —<br>
 with <b>your</b> name as a block logo, your colors and your art.</p>
 
 <p align="center">
+  <a href="#which-install-should-i-pick">Which install?</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#install">Install</a> ·
+  <a href="#first-run">First run</a> ·
   <a href="#run-a-model">Run a model</a> ·
+  <a href="#updating">Update</a> ·
+  <a href="#uninstall">Uninstall</a> ·
   <a href="#using-lairz">Using LairZ</a> ·
   <a href="#keys">Keys</a> ·
   <a href="#profiles--looks">Profiles</a> ·
@@ -42,7 +46,7 @@ What a fresh install looks like (default LAIRZ profile, Blood theme, skull; the 
   ████  █  █  ███  █  █  ████     ████▄▄▄▄████
   ▀▀▀▀  ▀  ▀  ▀▀▀  ▀  ▀  ▀▀▀▀     ████████████
                                    ▀▀ ▀▀ ▀▀ ▀▀
-  LAIRZ  ·  local AI model manager  ·  v1.16.0.0
+  LAIRZ  ·  local AI model manager  ·  v1.17.0.0
 
    ▌ 1 ○ Example 8B (edit me)        missing   :8080 llama.cpp
 
@@ -54,11 +58,28 @@ What a fresh install looks like (default LAIRZ profile, Blood theme, skull; the 
 
 ---
 
+## Which install should I pick?
+
+The repo is **private**. Every install below needs a GitHub account with access to `helyx7/lairz`, and an SSH key added to that account (or the `gh` tool, see [Getting the source](#getting-the-source)).
+
+| your system | pick | update with | tested in CI |
+|-------------|------|-------------|--------------|
+| **CachyOS** · Arch · Manjaro · EndeavourOS · Garuda | [`install.sh`](#arch--cachyos) | `lairz update` | yes (Arch) |
+| **Debian** · Ubuntu · Mint · Pop!_OS · elementary · Zorin · Kali | [`install.sh`](#debian--ubuntu) | `lairz update` | yes (Debian, Ubuntu) |
+| **Fedora** · RHEL · CentOS · Rocky · Alma · Nobara | [`install.sh`](#fedora) | `lairz update` | yes (Fedora) |
+| **openSUSE** (Tumbleweed, Leap) · SLES | [`install.sh`](#opensuse) | `lairz update` | yes (Tumbleweed) |
+| Void · Alpine · Gentoo | [`install.sh`](#other-linux) | `lairz update` | no |
+| any other Linux | [`install.sh`](#other-linux) (you bring git + a C compiler) | `lairz update` | no |
+| **NixOS**, or Nix on Linux | [the flake](#nixos--nix) | `nix profile upgrade lairz` | yes (Nix build) |
+| **macOS** (Apple Silicon or Intel) | [`install.sh`](#macos) | `lairz update` | build + tests only — **new, not yet tested on a real Mac** |
+
+Not sure? Use `install.sh`. It finds your system by itself and tells you if you should use something else (on NixOS it prints the flake commands and stops).
+
 ## Quick start
 
 Five steps from nothing to chatting:
 
-1. **Install LairZ** — `./install.sh` in a checkout ([details](#install)).
+1. **Install LairZ** — clone the repo and run `./install.sh` ([details](#install)).
 2. **Get a model + llama.cpp** — any `.gguf` model and `llama-server` ([how](#run-a-model)).
 3. **Start the model's server** — `llama-server -m ~/models/your-model.gguf --port 8080 --jinja`
 4. **Start LairZ** — `lairz`. The first start asks for your name, colors, art and launch command.
@@ -73,17 +94,70 @@ That's it. Everything else is optional.
 - **Make it yours** — your name as a block logo, 13 gradient themes (or your own two colors), 21 art pieces or your own image/text art.
 - **Profiles** — up to 3 of your own plus a built-in *default* one, each with its own look, model list and settings.
 - **Stats** — live CPU + GPU curves, VRAM, running servers; token usage as a calendar, per day, per model, per month, per year.
-- **Runs everywhere** — CachyOS, Arch, Fedora, Debian/Ubuntu, openSUSE, NixOS (tested on every push).
+- **Runs everywhere** — CachyOS, Arch, Fedora, Debian/Ubuntu, openSUSE, NixOS (tested on every push). macOS is new: it builds and passes the tests in CI, but has not been tried on a real Mac yet.
 
 ## Install
 
-You need `git`; the installer gets Rust and a C compiler if they are missing.
+`install.sh` builds LairZ from source and puts it in `~/.local/bin/lairz`. You need `git`. The installer gets Rust and a C compiler if they are missing (it uses `sudo` or `doas` only for system packages). Run it as your normal user, not as root.
+
+### Getting the source
+
+The repo is private, so cloning needs GitHub access. Two ways:
+
+- **SSH key** (what the commands below use): add your SSH key to your GitHub account, then test it with `ssh -T git@github.com`.
+- **gh tool**: `gh auth login`, then `gh auth setup-git`, then `gh repo clone helyx7/lairz ~/tools/lairz`. After that, run `~/tools/lairz/install.sh`.
+
+Keep the checkout in **`~/tools/lairz`**. `lairz update` looks for it there. It also finds the folder you built from, as long as you don't move or delete it. Anywhere else: set `LAIRZ_SRC=/path/to/checkout`.
+
+If clone fails with `Permission denied (publickey)` or `Repository not found`, your account has no access or your SSH key is not set up.
+
+### Arch / CachyOS
+
+Also Manjaro, EndeavourOS, Garuda. Prerequisites: `git` (`sudo pacman -S git`).
 
 ```sh
-git clone git@github.com:helyx7/lairz.git ~/tools/lairz   # private repo: you need access (SSH key)
-cd ~/tools/lairz
-./install.sh            # builds and puts `lairz` in ~/.local/bin
+git clone git@github.com:helyx7/lairz.git ~/tools/lairz && ~/tools/lairz/install.sh
 ```
+
+It runs `pacman -S --needed rust git base-devel` if something is missing.
+
+### Debian / Ubuntu
+
+Also Mint, Pop!_OS, elementary, Zorin, Kali. Prerequisites: `git` (`sudo apt install git`).
+
+```sh
+git clone git@github.com:helyx7/lairz.git ~/tools/lairz && ~/tools/lairz/install.sh
+```
+
+It installs `git build-essential curl ca-certificates`, then Rust for your user with **rustup** (the distro Rust is too old). Rust goes into `~/.cargo`. Open a new terminal afterwards, so `cargo` is in your PATH for `lairz update`.
+
+### Fedora
+
+Also RHEL, CentOS, Rocky, Alma, Nobara. Prerequisites: `git` (`sudo dnf install git`).
+
+```sh
+git clone git@github.com:helyx7/lairz.git ~/tools/lairz && ~/tools/lairz/install.sh
+```
+
+It runs `dnf install rust cargo git gcc`. If that Rust is older than 1.88, it adds rustup on top.
+
+### openSUSE
+
+Tumbleweed, Leap, SLES. Prerequisites: `git` (`sudo zypper install git`).
+
+```sh
+git clone git@github.com:helyx7/lairz.git ~/tools/lairz && ~/tools/lairz/install.sh
+```
+
+It runs `zypper install rust cargo git gcc`. If that Rust is older than 1.88 (likely on Leap), it adds rustup on top.
+
+### Other Linux
+
+**Void, Alpine, Gentoo** work the same way (same command as above). The installer uses `xbps-install`, `apk` or `emerge`. These are not tested in CI.
+
+**Any other distro**: install `git`, `curl` and a C compiler (`gcc` or `clang`) yourself, then run the same command. The installer gets Rust with rustup. If you already have everything, add `--no-deps`.
+
+### What `install.sh` does on each system
 
 | distro | what `install.sh` installs |
 |--------|----------------------------|
@@ -93,13 +167,44 @@ cd ~/tools/lairz
 | openSUSE | `zypper install rust cargo git gcc` |
 | Void · Alpine · Gentoo | the same with their package manager |
 | **NixOS** | use the flake (below) |
+| **macOS** (Apple Silicon, Intel) | needs the Xcode Command Line Tools; Rust via **rustup**, `brew install llama.cpp` if Homebrew is there |
 | anything else | Rust via rustup; you provide git + a C compiler |
 
 Useful options: `--dry-run` (show what it would do), `--no-deps`, `--prefix DIR`. See `./install.sh --help`.
 
 If the installer says `~/.local/bin is not in PATH`, add it (it prints the exact line for bash/zsh and fish).
 
+### macOS
+
+> **New, not yet tested on a real Mac.** It builds and passes the tests in CI on Apple Silicon and Intel. Starting and stopping servers with launchd and the Mac stats have not been tried on real hardware yet. Please report what breaks.
+
+Prerequisites:
+
+1. **Xcode Command Line Tools** (gives `git` and a C compiler): `xcode-select --install`. Wait until it finishes.
+2. **Homebrew** (optional, but the easy way to get llama.cpp): see <https://brew.sh>.
+3. Access to the private repo (see [Getting the source](#getting-the-source)).
+
+```sh
+git clone git@github.com:helyx7/lairz.git ~/tools/lairz && ~/tools/lairz/install.sh
+```
+
+It installs Rust with rustup if needed, and runs `brew install llama.cpp` if Homebrew is there and `llama-server` is not. `~/.local/bin` is usually not in your PATH on a Mac. The installer then prints a line like this; run it once and open a new terminal:
+
+```sh
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zprofile
+```
+
+Next: [start a model server with launchd](#on-macos-a-launchd-agent).
+
+Same `./install.sh`, same folders (`~/.config/lairz`, `~/.local/share/lairz`, binary in `~/.local/bin`; add it to `~/.zprofile` if the installer says it is not in PATH). Differences from Linux:
+
+- Model servers are **launchd user agents** instead of systemd units: copy [`examples/com.lairz.llama-server.plist`](examples/com.lairz.llama-server.plist) to `~/Library/LaunchAgents/`, fix its paths, and set `unit = "com.lairz.llama-server"` (the plist's Label). `x`/`R` run `launchctl bootstrap/bootout/kickstart`. `ctx`/`threads` are written into the plist's `ProgramArguments`; the original is kept in `~/.local/share/lairz/launchd/` and put back when you clear them.
+- Stats: CPU per core, RAM, swap and the Apple GPU's load. Apple Silicon memory is unified, so the GPU shows the RAM as its memory and the memory check counts it once. No CPU temperature or clock (macOS doesn't give them to normal programs).
+- Copy uses `pbcopy` as well as OSC 52.
+
 ### NixOS / Nix
+
+For NixOS, or Nix on another Linux (x86_64 or aarch64). The flake is Linux only; on a Mac use `install.sh`. Prerequisites: flakes turned on (`experimental-features = nix-command flakes`) and an SSH key with access to the private repo, because the URL is `git+ssh`.
 
 ```sh
 nix run git+ssh://git@github.com/helyx7/lairz              # try it
@@ -121,6 +226,16 @@ cargo build --release --locked
 install -m 755 target/release/lairz ~/.local/bin/lairz
 ```
 
+## First run
+
+1. **Check it works**: `lairz version` prints the version. `lairz: command not found`? See [Troubleshooting](#troubleshooting).
+2. **Setup wizard**: type `lairz`. The first start asks for your name, theme, art and launch command ([details](#profiles--looks)). Run it again any time with `lairz setup`.
+3. **Your models**: in the menu press `p` (profiles), then `m`. This opens the profile's `models.toml` in your editor (`$VISUAL` / `$EDITOR`, else nano or vi). The file lives in `~/.config/lairz/profiles/<profile>/models.toml`. Set `path` to your `.gguf` file and `port` to the server's port ([all keys](#run-a-model)).
+4. **Start the model's server**: by hand (`llama-server -m ~/models/your-model.gguf --port 8080 --jinja`), or let LairZ do it:
+   - Linux: a **systemd user unit** ([how](#on-linux-a-systemd-user-unit)).
+   - macOS: a **launchd agent** ([how](#on-macos-a-launchd-agent)).
+5. **Chat**: press `1` (or `⏎`) on the model.
+
 ## Run a model
 
 LairZ talks to **llama.cpp's `llama-server`** (one server per model, each on its own port). It does not download or run models by itself.
@@ -132,6 +247,7 @@ LairZ talks to **llama.cpp's `llama-server`** (one server per model, each on its
 | Arch / CachyOS | AUR: `llama.cpp`, or `llama.cpp-cuda` / `llama.cpp-vulkan` for GPU |
 | Fedora | `sudo dnf install llama-cpp` |
 | NixOS | `nix-shell -p llama-cpp` (or add `llama-cpp` to your packages) |
+| macOS | `brew install llama.cpp` (uses the Apple GPU through Metal; `install.sh` runs this for you if Homebrew is there) |
 | anywhere | build it: <https://github.com/ggml-org/llama.cpp> (CUDA / Vulkan / ROCm / CPU) |
 
 **2. Get a model** — a `.gguf` file, for example from Hugging Face. A 4-8B model at `Q4_K_M` fits most GPUs with 8 GB. Put it in `~/models/`.
@@ -145,6 +261,38 @@ llama-server -m ~/models/your-model.gguf --port 8080 --jinja -ngl 99
 `-ngl 99` puts all layers on the GPU (lower it if you run out of VRAM). `--jinja` uses the model's own chat template, which also gives LairZ the model's thinking.
 
 **4. Optional: let LairZ start/stop it** — run the server as a systemd user service ([`examples/llama-server.service`](examples/llama-server.service) has the steps), then set `unit = "llama-server.service"` for that model. `x` and `R` in the menu then control it, and opening a chat starts it if it's down.
+
+#### On Linux: a systemd user unit
+
+From your checkout (`~/tools/lairz`):
+
+```sh
+mkdir -p ~/.config/systemd/user
+cp ~/tools/lairz/examples/llama-server.service ~/.config/systemd/user/
+nano ~/.config/systemd/user/llama-server.service   # fix ExecStart: llama-server path, model, port
+systemctl --user daemon-reload
+systemctl --user enable --now llama-server.service
+```
+
+`%h` in the unit means your home folder. Then add `unit = "llama-server.service"` to that model in `models.toml`. One unit per model, each on its own port (copy the file under a new name for a second model).
+
+#### On macOS: a launchd agent
+
+*New, not yet tested on a real Mac.* From your checkout (`~/tools/lairz`):
+
+```sh
+mkdir -p ~/Library/LaunchAgents
+cp ~/tools/lairz/examples/com.lairz.llama-server.plist ~/Library/LaunchAgents/
+nano ~/Library/LaunchAgents/com.lairz.llama-server.plist   # fix the paths
+```
+
+In the plist, fix:
+
+- the `llama-server` path: `/opt/homebrew/bin/llama-server` on Apple Silicon, `/usr/local/bin/llama-server` on Intel (check with `which llama-server`),
+- the model path: replace `/Users/YOU/models/model.gguf` with your real file. launchd does **not** understand `~` or `$HOME`, so write the full path,
+- the port, if it is not `8080`.
+
+Then add `unit = "com.lairz.llama-server"` (the plist's `Label`) to that model in `models.toml`. You don't need to load it yourself: `x` and `R` run `launchctl bootstrap/bootout/kickstart`. It does not start at login (`RunAtLoad` is false). Server errors go to `/tmp/com.lairz.llama-server.log`. For a second model, copy the plist under a new name and change its `Label` to match the file name.
 
 **5. Tell LairZ about it** — `p` → `m` opens your profile's `models.toml`. A new profile starts with a commented example ([`examples/models.toml`](examples/models.toml)):
 
@@ -287,7 +435,16 @@ History is kept forever, one file per month: `~/.local/share/lairz/usage/YYYY-MM
 | `○` although the server runs | the `port` in `models.toml` doesn't match the server's `--port` |
 | no thinking preview | start `llama-server` with `--jinja` and use a model that thinks (e.g. Qwen3) |
 | copy does nothing | your terminal needs OSC 52 (kitty, foot, wezterm, alacritty, ghostty) or install `wl-copy` / `xclip`; in tmux: `set -g set-clipboard on` |
-| `lairz: command not found` | add `~/.local/bin` to your PATH (the installer prints how) |
+| `lairz: command not found` | add `~/.local/bin` to your PATH. bash/zsh on Linux: `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.profile`; macOS (zsh): the same into `~/.zprofile`; fish: `fish_add_path ~/.local/bin`. Then open a new terminal |
+| `llama-server: command not found` | llama.cpp is not installed or not in PATH: see [Get llama.cpp](#run-a-model). In a systemd unit or launchd plist, write the **full path** to `llama-server` (`which llama-server` shows it) |
+| `x` does nothing / server won't start (Linux) | `systemctl --user status llama-server.service` and `journalctl --user -u llama-server.service` show why. Check the `unit` name in `models.toml` |
+| server won't start (macOS) | read `/tmp/com.lairz.llama-server.log`. Check the plist paths are full paths (no `~`) and the file name matches its `Label` |
+| no GPU numbers in stats (AMD / Intel GPU on Linux) | GPU stats on Linux come from `nvidia-smi`, so only NVIDIA cards show them. CPU, RAM and chat work the same |
+| GPU numbers missing on a Mac | Apple GPU load comes from `ioreg`; some Macs don't report it. On Apple Silicon there is no separate VRAM (memory is shared with RAM). No CPU temperature on macOS. Mac support is new and not yet tested on real hardware |
+| `lairz update`: `source checkout not found` | the checkout is not in `~/tools/lairz`: set `LAIRZ_SRC=/path/to/checkout` (Nix: use `nix profile upgrade lairz`) |
+| `lairz update`: `git merge failed` | you changed files in the checkout: `git -C ~/tools/lairz status`, keep or undo your changes, then try again |
+| `lairz update`: `cargo build --release failed` or `cargo` not found | open a new terminal (rustup adds `~/.cargo/bin` to PATH), or run `. ~/.cargo/env` first |
+| clone fails: `Permission denied (publickey)` | the repo is private: add your SSH key to a GitHub account with access ([Getting the source](#getting-the-source)) |
 | `this model can't see pictures` | add the model's `mmproj = "…"` vision file to its `models.toml` entry |
 | `models.toml error` in profiles | the file has a typo; `m` to fix it (LairZ never overwrites it) |
 
@@ -303,6 +460,11 @@ History is kept forever, one file per month: `~/.local/share/lairz/usage/YYYY-MM
 | `~/.config/lairz/memory.md` | global memory (one `- fact` per line) |
 | `~/.config/lairz/profiles/<name>/memory.md` | that profile's memory |
 | `~/.local/share/lairz/exports/` | `/export` files |
+| `~/.local/bin/lairz` | the program (`$LAIRZ_BIN` to change) |
+| `~/.local/bin/<command>` | your launch command from setup (a link to `lairz`) |
+| `~/.config/systemd/user/<unit>.d/lairz.conf` | Linux: a model's *context* / *threads* for its server |
+| `~/Library/LaunchAgents/<label>.plist` | macOS: your server agent (LairZ edits its `ProgramArguments`) |
+| `~/.local/share/lairz/launchd/` | macOS: the plist's original arguments, put back when you clear *context* / *threads* |
 
 Environment: `LAIRZ_SRC` (source checkout for `lairz update`), `LAIRZ_BIN` (where it installs).
 
@@ -310,11 +472,71 @@ Environment: `LAIRZ_SRC` (source checkout for `lairz update`), `LAIRZ_BIN` (wher
 
 `lairz update` pulls, rebuilds and reinstalls. On start LairZ quietly checks the repo (with your own git/SSH access, so it works with the private repo) and offers an update popup when a newer version exists: `u` update now, `n` skip that version, `esc` later (`U` in the menu reopens it). Turn it off in settings → *update check*. Nix: `nix profile upgrade lairz`.
 
+| installed with | update command |
+|----------------|----------------|
+| `install.sh` (every Linux distro, macOS) | `lairz update` |
+| Nix profile | `nix profile upgrade lairz` |
+| NixOS / home-manager flake input | `nix flake update lairz`, then rebuild your system / home |
+| by hand | `git -C ~/tools/lairz pull`, then the two [By hand](#by-hand) commands again |
+
+What `lairz update` does: `git fetch` + fast-forward to `origin/main` in your checkout, `cargo build --release`, then copies the new binary to `~/.local/bin/lairz` (or `$LAIRZ_BIN`). Your settings, profiles, models and history are not touched. It needs the same GitHub access as the first clone, and `cargo` in your PATH.
+
+Running `./install.sh` again also works: it rebuilds from the checkout it sits in.
+
+## Uninstall
+
+LairZ only puts files in the places below. It never creates systemd units or launchd plists; you copied those yourself, so remove them only if you want them gone.
+
+**1. The program** (all systems that used `install.sh`):
+
+```sh
+rm ~/.local/bin/lairz
+```
+
+**2. The launch command** from setup (a link in `~/.local/bin` to `lairz`). It is `lairz` itself unless you picked another name. List the links that point to LairZ, then remove the one you made:
+
+```sh
+find ~/.local/bin -maxdepth 1 -type l -lname '*lairz'   # shows e.g. ~/.local/bin/lair
+rm ~/.local/bin/lair                                     # your name here
+```
+
+If you upgraded from Zoko57, there is also `~/.local/bin/zoko` (a link kept so the old command still works): `rm ~/.local/bin/zoko`.
+
+**3. Your settings and data** (profiles, `models.toml`, memory, skills, token history, exports). This deletes them for good:
+
+```sh
+rm -r ~/.config/lairz ~/.local/share/lairz
+```
+
+Upgraded from Zoko57? The old folders `~/.config/zoko57` and `~/.local/share/zoko57` were kept; remove them too if you like.
+
+**4. Server settings LairZ wrote**
+
+- **Linux:** for each model with a `unit` and a *context* / *threads* setting, LairZ wrote `~/.config/systemd/user/<unit>.d/lairz.conf`. Remove it and reload:
+
+  ```sh
+  rm ~/.config/systemd/user/llama-server.service.d/lairz.conf   # your unit name here
+  systemctl --user daemon-reload
+  ```
+
+  To remove the unit you copied as well: `systemctl --user disable --now llama-server.service`, then `rm ~/.config/systemd/user/llama-server.service`.
+
+- **macOS:** LairZ writes *context* / *threads* straight into the plist's `ProgramArguments`. Before you uninstall, clear both settings for that model in LairZ: it puts the original arguments back (they are saved in `~/.local/share/lairz/launchd/`). To remove the agent completely:
+
+  ```sh
+  launchctl bootout gui/$(id -u)/com.lairz.llama-server
+  rm ~/Library/LaunchAgents/com.lairz.llama-server.plist
+  ```
+
+**5. The source and build** (optional): `rm -r ~/tools/lairz`. Rust from rustup stays in `~/.cargo` and `~/.rustup`; remove it with `rustup self uninstall` only if nothing else needs it.
+
+**Nix:** `nix profile remove lairz`, or take it out of your flake config and rebuild. Steps 3 and 4 still apply.
+
 ## For developers
 
 - Versions have four levels, `MAJOR.FEATURE.CHANGE.FIX`, kept in `VERSION`; `scripts/bump.sh 1.8.0.1` updates every place. One clear commit per version, with a *Potential issues* note.
 - `cargo test` runs the unit tests (they use a throw-away config folder, never yours).
-- CI (`.github/workflows/ci.yml`) runs `install.sh` on Arch, Fedora, Debian, Ubuntu and openSUSE, a Nix build and the tests.
+- CI (`.github/workflows/ci.yml`) runs `install.sh` on Arch, Fedora, Debian, Ubuntu and openSUSE, a Nix build, the tests, and build + tests + install on macOS (Apple Silicon and Intel).
 
 ```
 src/
@@ -331,8 +553,10 @@ src/
   sysinfo.rs   short PC spec sheet for the models (pc info)
   model.rs     models.toml            stats.rs   CPU / GPU / servers
   server.rs    ctx/threads → systemd drop-in for the model's server
+  launchd.rs   macOS: launchd agents (start/stop, ctx/threads in the plist)
+  macos.rs     macOS: CPU/RAM/GPU/process probes (Mach, vm_stat, ps, ioreg)
   config.rs    global settings        paths.rs   folders
   update.rs    update check           backend.rs / chat.rs  transformers path
-examples/      models.toml, llama-server.service
+examples/      models.toml, llama-server.service, com.lairz.llama-server.plist
 install.sh     installer              flake.nix  Nix package
 ```

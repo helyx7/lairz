@@ -27,6 +27,7 @@ pub fn spec_note() -> String {
     NOTE.get_or_init(|| render(&gather())).clone()
 }
 
+#[cfg(not(target_os = "macos"))]
 pub fn gather() -> Facts {
     let mem = crate::sampler::parse_meminfo(&std::fs::read_to_string("/proc/meminfo").unwrap_or_default());
     Facts {
@@ -45,6 +46,27 @@ pub fn gather() -> Facts {
             .filter(|p| in_path(p))
             .map(str::to_string)
             .collect(),
+    }
+}
+
+/// macOS: sw_vers, sysctl, system_profiler, mount. Apple GPUs have no
+/// VRAM of their own: they are listed with the unified RAM.
+#[cfg(target_os = "macos")]
+pub fn gather() -> Facts {
+    use crate::macos;
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_else(|_| "Aqua".into());
+    Facts {
+        os: macos::os_name(),
+        kernel: macos::kernel(),
+        cpu: macos::cpu_model(),
+        threads: std::thread::available_parallelism().map_or(0, |n| n.get()),
+        gpus: macos::sheet_gpus(),
+        ram: macos::mem_total(),
+        swap: macos::swap().0,
+        root_fs: macos::root_fs(),
+        desktop,
+        shell: std::env::var("SHELL").ok().and_then(|s| s.rsplit('/').next().map(str::to_string)).unwrap_or_default(),
+        pkg: ["brew", "port", "nix"].into_iter().filter(|p| in_path(p)).map(str::to_string).collect(),
     }
 }
 

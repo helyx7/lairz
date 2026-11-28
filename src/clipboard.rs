@@ -1,7 +1,8 @@
 //! Copy text to the system clipboard without extra crates.
 //! 1. OSC 52 escape (kitty, foot, wezterm, alacritty, ghostty, tmux with
 //!    set-clipboard on) — goes through the terminal, works over SSH too.
-//! 2. plus `wl-copy` (Wayland) or `xclip`/`xsel` (X11) when present.
+//! 2. plus `wl-copy` (Wayland) or `xclip`/`xsel` (X11) when present,
+//!    or `pbcopy` on macOS (Terminal.app has no OSC 52).
 use std::io::Write;
 use std::process::{Command, Stdio};
 
@@ -53,6 +54,8 @@ pub fn copy(text: &str) -> bool {
         pipe_to("xclip", &["-selection", "clipboard"], text)
     } else if std::env::var_os("DISPLAY").is_some() && have("xsel") {
         pipe_to("xsel", &["--clipboard", "--input"], text)
+    } else if cfg!(target_os = "macos") && have("pbcopy") {
+        pipe_to("pbcopy", &[], text)
     } else {
         false
     };

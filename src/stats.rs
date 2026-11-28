@@ -36,6 +36,7 @@ pub fn gpus() -> Vec<Gpu> {
 }
 
 /// (alias, port) of running `llama ... serve` processes. Cheap (one pgrep).
+#[cfg(not(target_os = "macos"))]
 pub fn servers() -> Vec<(String, String)> {
     let out = Command::new("pgrep").args(["-af", "llama.*serve"]).output();
     let mut v = Vec::new();
@@ -43,6 +44,12 @@ pub fn servers() -> Vec<(String, String)> {
         let s = String::from_utf8_lossy(&o.stdout);
         for line in s.lines() {
             if !line.contains("serve") {
+                continue;
+            }
+            // only real llama.cpp servers, not shells or tools that mention them
+            let pid = line.split_whitespace().next().unwrap_or("");
+            let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+            if !crate::sampler::is_server_comm(comm.trim()) {
                 continue;
             }
             let alias = extract(line, "--alias").unwrap_or_else(|| "?".into());
@@ -104,6 +111,7 @@ pub fn path_exists(path: &str) -> bool {
 }
 
 /// Bytes the kernel can still hand out (`MemAvailable` in /proc/meminfo).
+#[cfg(not(target_os = "macos"))]
 pub fn mem_available() -> u64 {
     std::fs::read_to_string("/proc/meminfo").ok().and_then(|s| parse_meminfo_available(&s)).unwrap_or(0)
 }
@@ -115,16 +123,18 @@ pub fn parse_meminfo_available(s: &str) -> Option<u64> {
 }
 
 /// Free VRAM over all NVIDIA GPUs, in bytes (0 without nvidia-smi).
+#[cfg(not(target_os = "macos"))]
 pub fn vram_free() -> u64 {
-    let out = Command::new("nvidia-smi").args(["--query-gpu=memory.free", "--format=csv,noheader,nounits"]).output();
+    let out = crate::sampler::nvidia_smi(&["--query-gpu=memory.free", "--format=csv,noheader,nounits"]);
     match out {
-        Ok(o) => String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| l.trim().parse::<u64>().ok()).sum::<u64>() * 1024 * 1024,
-        Err(_) => 0,
+        Some(o) => String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| l.trim().parse::<u64>().ok()).sum::<u64>() * 1024 * 1024,
+        None => 0,
     }
 }
 
 /// What a running server really holds: (file pages in RAM, all RAM, VRAM)
 /// in bytes, from /proc/<MainPID>/status and nvidia-smi. None if not running.
+#[cfg(not(target_os = "macos"))]
 pub fn unit_usage(unit: &str) -> Option<(u64, u64, u64)> {
     let out = Command::new("systemctl").args(["--user", "show", "-p", "MainPID", "--value", unit]).output().ok()?;
     let pid: u32 = String::from_utf8_lossy(&out.stdout).trim().parse().ok().filter(|p| *p > 0)?;
@@ -133,9 +143,7 @@ pub fn unit_usage(unit: &str) -> Option<(u64, u64, u64)> {
         st.lines().find(|l| l.starts_with(k)).and_then(|l| l.split_whitespace().nth(1)?.parse().ok()).unwrap_or(0) * 1024
     };
     let (file, anon, shmem) = (kb("RssFile:"), kb("RssAnon:"), kb("RssShmem:"));
-    let vram = Command::new("nvidia-smi")
-        .args(["--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"])
-        .output()
+    let vram = crate::sampler::nvidia_smi(&["--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"])
         .map(|o| {
             String::from_utf8_lossy(&o.stdout)
                 .lines()
@@ -157,6 +165,7 @@ pub fn file_bytes(path: &str) -> u64 {
 }
 
 /// systemd --user unit active?
+#[cfg(not(target_os = "macos"))]
 pub fn unit_active(unit: &str) -> bool {
     Command::new("systemctl")
         .args(["--user", "is-active", "--quiet", unit])
@@ -166,6 +175,7 @@ pub fn unit_active(unit: &str) -> bool {
 }
 
 /// Run `systemctl --user <action> <unit>` (start|stop|restart). Non-blocking enough.
+#[cfg(not(target_os = "macos"))]
 pub fn unit_ctl(action: &str, unit: &str) -> bool {
     Command::new("systemctl")
         .args(["--user", action, unit])
@@ -175,6 +185,7 @@ pub fn unit_ctl(action: &str, unit: &str) -> bool {
 }
 
 /// (busy, total) CPU jiffies from the first line of /proc/stat.
+#[cfg(not(target_os = "macos"))]
 pub fn cpu_times() -> Option<(u64, u64)> {
     let s = std::fs::read_to_string("/proc/stat").ok()?;
     parse_cpu_line(s.lines().next()?)
@@ -197,6 +208,56 @@ pub fn cpu_percent(prev: (u64, u64), now: (u64, u64)) -> f64 {
     if dt == 0 { 0.0 } else { (db as f64 / dt as f64 * 100.0).clamp(0.0, 100.0) }
 }
 
+// ---- macOS (same answers from ps, vm_stat, launchd; unified memory) -------
+
+/// (alias, port) of running `llama … serve` processes, from one `ps`.
+#[cfg(target_os = "macos")]
+pub fn servers() -> Vec<(String, String)> {
+    crate::macos::server_lines()
+        .iter()
+        .map(|line| (extract(line, "--alias").unwrap_or_else(|| "?".into()), extract(line, "--port").unwrap_or_else(|| "?".into())))
+        .collect()
+}
+
+/// Free + inactive + speculative pages (`vm_stat`), like `MemAvailable`.
+#[cfg(target_os = "macos")]
+pub fn mem_available() -> u64 {
+    crate::macos::mem_available()
+}
+
+/// Unified memory: the GPU's share is already in `mem_available`.
+#[cfg(target_os = "macos")]
+pub fn vram_free() -> u64 {
+    0
+}
+
+/// (file pages, all RAM, VRAM) of a running agent. macOS can't split out
+/// a process's file pages cheaply, and GPU memory is part of its RAM, so
+/// both are 0 and RAM is the resident size.
+#[cfg(target_os = "macos")]
+pub fn unit_usage(unit: &str) -> Option<(u64, u64, u64)> {
+    let pid = crate::launchd::main_pid(unit)?;
+    Some((0, crate::macos::proc(pid)?.rss, 0))
+}
+
+/// launchd agent running?
+#[cfg(target_os = "macos")]
+pub fn unit_active(unit: &str) -> bool {
+    crate::launchd::active(unit)
+}
+
+/// start|stop|restart a launchd agent (bootstrap/bootout/kickstart).
+#[cfg(target_os = "macos")]
+pub fn unit_ctl(action: &str, unit: &str) -> bool {
+    crate::launchd::ctl(action, unit)
+}
+
+/// (busy, total) CPU ticks over all cores (Mach host_processor_info).
+#[cfg(target_os = "macos")]
+pub fn cpu_times() -> Option<(u64, u64)> {
+    crate::macos::cpu_ticks().first().copied()
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -214,6 +275,6 @@ mod tests {
         let b = parse_cpu_line("cpu  200 0 200 1300 100 0 0 0 0 0").unwrap();
         assert_eq!(cpu_percent(a, b), 25.0);
         assert!(parse_cpu_line("cpu 1 2").is_none());
-        assert!(cpu_times().is_some()); // Linux
+        assert!(cpu_times().is_some()); // Linux (and macOS)
     }
 }

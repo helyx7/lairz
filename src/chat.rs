@@ -141,7 +141,11 @@ pub fn run_http(m: &Model, cfg: &Config, logo: &[String]) -> io::Result<()> {
         })
         .to_string();
 
-        match ureq::post(&url)
+        match ureq::AgentBuilder::new()
+            .timeout_connect(std::time::Duration::from_secs(30))
+            .timeout_read(std::time::Duration::from_secs(600))
+            .build()
+            .post(&url)
             .set("Content-Type", "application/json")
             .send_string(&payload)
         {

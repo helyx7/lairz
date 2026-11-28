@@ -63,6 +63,7 @@ pub fn spawn(port: u16, need: u64) -> Receiver<LoadEv> {
 }
 
 /// pid of the `llama … serve --port <port>` process.
+#[cfg(not(target_os = "macos"))]
 fn pid_on(port: u16) -> Option<u32> {
     let out = std::process::Command::new("pgrep").args(["-af", "llama.*serve"]).output().ok()?;
     String::from_utf8_lossy(&out.stdout)
@@ -73,11 +74,13 @@ fn pid_on(port: u16) -> Option<u32> {
         .map(|(pid, _)| pid)
 }
 
+#[cfg(not(target_os = "macos"))]
 fn rss(pid: u32) -> u64 {
     let s = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
     s.lines().find(|l| l.starts_with("VmRSS:")).and_then(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok()).unwrap_or(0) * 1024
 }
 
+#[cfg(not(target_os = "macos"))]
 fn vram(pid: u32) -> u64 {
     let Some(o) = crate::sampler::nvidia_smi(&["--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"]) else { return 0 };
     String::from_utf8_lossy(&o.stdout)
@@ -89,4 +92,20 @@ fn vram(pid: u32) -> u64 {
         .sum::<u64>()
         * 1024
         * 1024
+}
+
+// macOS: the same from one cached `ps`; GPU memory is unified (in the RSS).
+#[cfg(target_os = "macos")]
+fn pid_on(port: u16) -> Option<u32> {
+    crate::macos::server_lines().iter().filter_map(|l| crate::sampler::parse_pgrep_line(l)).find(|(_, p)| *p == port).map(|(pid, _)| pid)
+}
+
+#[cfg(target_os = "macos")]
+fn rss(pid: u32) -> u64 {
+    crate::macos::proc(pid).map_or(0, |r| r.rss)
+}
+
+#[cfg(target_os = "macos")]
+fn vram(_pid: u32) -> u64 {
+    0
 }

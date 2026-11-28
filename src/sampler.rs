@@ -129,12 +129,7 @@ impl State {
         self.at = Some(now);
 
         // CPU
-        let stat = std::fs::read_to_string("/proc/stat").unwrap_or_default();
-        let lines: Vec<(u64, u64)> = stat
-            .lines()
-            .take_while(|l| l.starts_with("cpu"))
-            .filter_map(crate::stats::parse_cpu_line)
-            .collect();
+        let lines: Vec<(u64, u64)> = cpu_lines();
         let pct = |a: (u64, u64), b: (u64, u64)| {
             let (busy, total) = (b.0.saturating_sub(a.0), b.1.saturating_sub(a.1));
             if total == 0 { 0.0 } else { busy as f64 * 100.0 / total as f64 }
@@ -164,7 +159,7 @@ impl State {
 
         // servers
         let ticks_per_s = 100.0; // USER_HZ on Linux
-        let uptime_s = std::fs::read_to_string("/proc/uptime").ok().and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok()).unwrap_or(0.0);
+        let uptime_s = uptime();
         let by_port = server_pids();
         let new_pid = by_port.values().any(|p| !self.vram.contains_key(p));
         if self.vram_age == 0 || new_pid {
@@ -246,11 +241,29 @@ impl State {
     }
 }
 
+/// (busy, total) ticks: whole CPU first, then each core (`cpu`, `cpu0`… of /proc/stat).
+#[cfg(not(target_os = "macos"))]
+fn cpu_lines() -> Vec<(u64, u64)> {
+    let stat = std::fs::read_to_string("/proc/stat").unwrap_or_default();
+    stat
+        .lines()
+        .take_while(|l| l.starts_with("cpu"))
+        .filter_map(crate::stats::parse_cpu_line)
+        .collect()
+}
+
+/// Seconds since boot.
+#[cfg(not(target_os = "macos"))]
+fn uptime() -> f64 {
+    std::fs::read_to_string("/proc/uptime").ok().and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok()).unwrap_or(0.0)
+}
+
 fn slots(port: u16) -> Option<Vec<serde_json::Value>> {
     let r = ureq::get(&format!("http://127.0.0.1:{port}/slots")).timeout(Duration::from_millis(150)).call().ok()?;
     serde_json::from_str(&r.into_string().ok()?).ok()
 }
 
+#[cfg(not(target_os = "macos"))]
 fn cpu_model() -> String {
     let s = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
     s.lines()
@@ -270,6 +283,7 @@ pub fn tidy_cpu_name(s: &str) -> String {
 }
 
 /// (average, highest) current CPU clock in MHz.
+#[cfg(not(target_os = "macos"))]
 fn cpu_mhz() -> (f64, f64) {
     let s = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
     let v: Vec<f64> = s.lines().filter(|l| l.starts_with("cpu MHz")).filter_map(|l| l.split_once(':')?.1.trim().parse().ok()).collect();
@@ -280,6 +294,7 @@ fn cpu_mhz() -> (f64, f64) {
 }
 
 /// CPU package temperature from hwmon (Intel coretemp, AMD k10temp/zenpower).
+#[cfg(not(target_os = "macos"))]
 fn cpu_temp() -> Option<f64> {
     for e in std::fs::read_dir("/sys/class/hwmon").ok()?.flatten() {
         let name = std::fs::read_to_string(e.path().join("name")).unwrap_or_default();
@@ -300,6 +315,7 @@ fn num(s: &str) -> Option<f64> {
     s.trim().parse::<f64>().ok()
 }
 
+#[cfg(not(target_os = "macos"))]
 fn gpus() -> Vec<Gpu> {
     let out = nvidia_smi(&[
         "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,power.limit,clocks.gr,clocks.max.gr,clocks.mem",
@@ -330,6 +346,7 @@ pub fn parse_gpu_line(line: &str) -> Option<Gpu> {
 }
 
 /// pid → VRAM bytes of GPU compute processes.
+#[cfg(not(target_os = "macos"))]
 fn gpu_apps() -> HashMap<u32, u64> {
     let out = nvidia_smi(&["--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"]);
     let mut m = HashMap::new();
@@ -346,6 +363,7 @@ fn gpu_apps() -> HashMap<u32, u64> {
 }
 
 /// port → pid of running `llama … serve` processes.
+#[cfg(not(target_os = "macos"))]
 fn server_pids() -> HashMap<u16, u32> {
     let out = Command::new("pgrep").args(["-af", "llama.*serve"]).output();
     let mut m = HashMap::new();
@@ -381,6 +399,7 @@ pub fn parse_pgrep_line(l: &str) -> Option<(u32, u16)> {
 }
 
 /// (utime + stime, start time) in clock ticks from /proc/<pid>/stat.
+#[cfg(not(target_os = "macos"))]
 fn proc_times(pid: u32) -> Option<(u64, u64)> {
     let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     parse_proc_stat(&s)
@@ -396,11 +415,13 @@ pub fn parse_proc_stat(s: &str) -> Option<(u64, u64)> {
 }
 
 /// Resident memory (anon + file + shmem) in bytes.
+#[cfg(not(target_os = "macos"))]
 fn proc_rss(pid: u32) -> u64 {
     let s = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
     s.lines().find(|l| l.starts_with("VmRSS:")).and_then(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok()).unwrap_or(0) * 1024
 }
 
+#[cfg(not(target_os = "macos"))]
 fn mem() -> Mem {
     let s = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
     parse_meminfo(&s)
@@ -409,6 +430,69 @@ fn mem() -> Mem {
 pub fn parse_meminfo(s: &str) -> Mem {
     let kb = |k: &str| s.lines().find(|l| l.starts_with(k)).and_then(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok()).unwrap_or(0) * 1024;
     Mem { total: kb("MemTotal:"), available: kb("MemAvailable:"), swap_total: kb("SwapTotal:"), swap_free: kb("SwapFree:") }
+}
+
+// ---- macOS: the same values from Mach, ps, sysctl, vm_stat and ioreg -------
+// (Apple Silicon has no per-process VRAM: GPU memory is in the RSS.)
+
+#[cfg(target_os = "macos")]
+fn cpu_lines() -> Vec<(u64, u64)> {
+    crate::macos::cpu_ticks()
+}
+
+#[cfg(target_os = "macos")]
+fn uptime() -> f64 {
+    crate::macos::uptime()
+}
+
+#[cfg(target_os = "macos")]
+fn cpu_model() -> String {
+    crate::macos::cpu_model()
+}
+
+/// Apple Silicon doesn't report clocks to normal users: 0 hides the row part.
+#[cfg(target_os = "macos")]
+fn cpu_mhz() -> (f64, f64) {
+    (0.0, 0.0)
+}
+
+/// Needs the SMC (root or a private API): not shown.
+#[cfg(target_os = "macos")]
+fn cpu_temp() -> Option<f64> {
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn gpus() -> Vec<Gpu> {
+    crate::macos::gpus()
+}
+
+#[cfg(target_os = "macos")]
+fn gpu_apps() -> HashMap<u32, u64> {
+    HashMap::new()
+}
+
+#[cfg(target_os = "macos")]
+fn server_pids() -> HashMap<u16, u32> {
+    crate::macos::server_lines().iter().filter_map(|l| parse_pgrep_line(l)).map(|(pid, port)| (port, pid)).collect()
+}
+
+/// (CPU time, start time) in 1/100 s ticks, like Linux USER_HZ.
+#[cfg(target_os = "macos")]
+fn proc_times(pid: u32) -> Option<(u64, u64)> {
+    let r = crate::macos::proc(pid)?;
+    let start = (uptime() - r.elapsed as f64).max(0.0);
+    Some(((r.cpu * 100.0) as u64, (start * 100.0) as u64))
+}
+
+#[cfg(target_os = "macos")]
+fn proc_rss(pid: u32) -> u64 {
+    crate::macos::proc(pid).map_or(0, |r| r.rss)
+}
+
+#[cfg(target_os = "macos")]
+fn mem() -> Mem {
+    crate::macos::mem()
 }
 
 #[cfg(test)]

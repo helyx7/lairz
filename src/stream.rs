@@ -19,16 +19,24 @@ pub enum Ev {
 pub fn spawn(url: String, body: String) -> Receiver<Ev> {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
-        let req = ureq::post(&url)
-            .set("Content-Type", "application/json")
-            .timeout(Duration::from_secs(600));
+        // per-read timeout (no total limit): a long answer may stream for as
+        // long as it needs, but a server that goes silent for 10 min fails
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(30))
+            .timeout_read(Duration::from_secs(600))
+            .build();
+        let req = agent.post(&url).set("Content-Type", "application/json");
         match req.send_string(&body) {
             Ok(resp) => {
                 let reader = std::io::BufReader::new(resp.into_reader());
                 for line in reader.lines() {
                     let line = match line {
                         Ok(x) => x,
-                        Err(_) => break,
+                        Err(e) => {
+                            // cut off mid-answer: an error, not a finished answer
+                            let _ = tx.send(Ev::Err(format!("{e}")));
+                            return;
+                        }
                     };
                     if let Some(d) = line.strip_prefix("data: ") {
                         if d.trim() == "[DONE]" {

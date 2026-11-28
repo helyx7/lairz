@@ -4,6 +4,8 @@
 //! `ExecStart` with `-c <ctx> -t <threads>` appended (llama.cpp: the last
 //! value wins). Delete that file to undo. Nothing is changed in the unit or
 //! its start script.
+//! On macOS the unit is a launchd agent instead: `launchd.rs` writes the
+//! same arguments into its plist (launchd has no drop-ins).
 use crate::model::Model;
 use std::path::PathBuf;
 use std::process::Command;
@@ -145,6 +147,7 @@ fn render(exec: &str, args: &[String]) -> String {
 
 /// Make the unit's drop-in match the model's settings (write, update or
 /// remove it) and reload systemd if it changed. Ok(true) = changed.
+#[cfg(not(target_os = "macos"))]
 pub fn sync(m: &Model) -> Result<bool, String> {
     let Some(unit) = m.unit.as_deref() else { return Ok(false) };
     let path = dropin_path(unit).ok_or_else(|| format!("bad unit name `{unit}`"))?;
@@ -196,6 +199,13 @@ pub fn sync(m: &Model) -> Result<bool, String> {
         return Err("saved, but systemd did not reload (run: systemctl --user daemon-reload)".into());
     }
     Ok(true)
+}
+
+/// macOS: the unit is a launchd agent; the settings go into its plist's
+/// ProgramArguments instead of a drop-in (see `launchd.rs`).
+#[cfg(target_os = "macos")]
+pub fn sync(m: &Model) -> Result<bool, String> {
+    crate::launchd::sync(m)
 }
 
 #[cfg(test)]
