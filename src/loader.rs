@@ -78,8 +78,7 @@ fn rss(pid: u32) -> u64 {
 }
 
 fn vram(pid: u32) -> u64 {
-    let out = std::process::Command::new("nvidia-smi").args(["--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"]).output();
-    let Ok(o) = out else { return 0 };
+    let Some(o) = crate::sampler::nvidia_smi(&["--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"]) else { return 0 };
     String::from_utf8_lossy(&o.stdout)
         .lines()
         .filter_map(|l| {

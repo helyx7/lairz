@@ -33,6 +33,9 @@ pub fn extra_args(m: &Model) -> Vec<String> {
 }
 
 fn dropin_path(unit: &str) -> Option<PathBuf> {
+    if unit.contains('/') || unit.starts_with('.') || unit.is_empty() {
+        return None; // never write outside the systemd user folder
+    }
     // systemd reads user units from $XDG_CONFIG_HOME/systemd/user
     Some(dirs::config_dir()?.join("systemd/user").join(format!("{unit}.d")).join("lairz.conf"))
 }
@@ -126,7 +129,10 @@ pub fn sync(m: &Model) -> Result<bool, String> {
             }
         }
     }
-    let _ = Command::new("systemctl").args(["--user", "daemon-reload"]).status();
+    let reloaded = Command::new("systemctl").args(["--user", "daemon-reload"]).status().is_ok_and(|s| s.success());
+    if !reloaded {
+        return Err("saved, but systemd did not reload (run: systemctl --user daemon-reload)".into());
+    }
     Ok(true)
 }
 

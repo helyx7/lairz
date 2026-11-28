@@ -172,11 +172,20 @@ impl State {
                 continue;
             };
             seen.push(pid);
-            let (busy, start) = proc_times(pid).unwrap_or((0, 0));
-            let cpu_pct = match (self.proc_ticks.insert(pid, busy), dt) {
-                (Some(prev), Some(dt)) => (busy.saturating_sub(prev) as f64 / ticks_per_s / dt * 100.0 / cpu.threads.max(1) as f64).min(100.0),
-                _ => 0.0,
+            // unreadable (process exiting): no fake 0 that would spike next tick
+            let times = proc_times(pid);
+            let cpu_pct = match (times, dt) {
+                (Some((busy, _)), Some(dt)) => match self.proc_ticks.insert(pid, busy) {
+                    Some(prev) => (busy.saturating_sub(prev) as f64 / ticks_per_s / dt * 100.0 / cpu.threads.max(1) as f64).min(100.0),
+                    None => 0.0,
+                },
+                (Some((busy, _)), None) => {
+                    self.proc_ticks.insert(pid, busy);
+                    0.0
+                }
+                (None, _) => 0.0,
             };
+            let start = times.map(|t| t.1);
             let activity = self.activity(t.port, dt);
             servers.insert(
                 t.port,
@@ -186,7 +195,7 @@ impl State {
                     ram: proc_rss(pid),
                     vram: vram.get(&pid).copied().unwrap_or(0),
                     cpu: cpu_pct,
-                    uptime: (uptime_s - start as f64 / ticks_per_s).max(0.0) as u64,
+                    uptime: start.map_or(0, |st| (uptime_s - st as f64 / ticks_per_s).max(0.0) as u64),
                     activity,
                 },
             );
@@ -198,7 +207,11 @@ impl State {
 
     /// Live state from `/slots`: token rates from the counters' change.
     fn activity(&mut self, port: u16, dt: Option<f64>) -> Activity {
-        let Some(slots) = slots(port) else { return Activity::Unknown };
+        let Some(slots) = slots(port) else {
+            // a missed tick: don't divide two ticks of tokens by one dt later
+            self.slots.remove(&port);
+            return Activity::Unknown;
+        };
         let Some(s) = slots.iter().find(|s| s["is_processing"].as_bool() == Some(true)) else {
             self.slots.remove(&port);
             return Activity::Idle;
@@ -222,7 +235,7 @@ impl State {
 }
 
 fn slots(port: u16) -> Option<Vec<serde_json::Value>> {
-    let r = ureq::get(&format!("http://127.0.0.1:{port}/slots")).timeout(Duration::from_millis(300)).call().ok()?;
+    let r = ureq::get(&format!("http://127.0.0.1:{port}/slots")).timeout(Duration::from_millis(150)).call().ok()?;
     serde_json::from_str(&r.into_string().ok()?).ok()
 }
 
@@ -266,18 +279,21 @@ fn cpu_temp() -> Option<f64> {
     None
 }
 
+/// `nvidia-smi …` that can't hang the sampler: killed after 2 s.
+pub fn nvidia_smi(args: &[&str]) -> Option<std::process::Output> {
+    Command::new("timeout").arg("2").arg("nvidia-smi").args(args).output().ok().filter(|o| o.status.success())
+}
+
 fn num(s: &str) -> Option<f64> {
     s.trim().parse::<f64>().ok()
 }
 
 fn gpus() -> Vec<Gpu> {
-    let out = Command::new("nvidia-smi")
-        .args([
-            "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,power.limit,clocks.gr,clocks.max.gr,clocks.mem",
-            "--format=csv,noheader,nounits",
-        ])
-        .output();
-    let Ok(o) = out else { return Vec::new() };
+    let out = nvidia_smi(&[
+        "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,power.limit,clocks.gr,clocks.max.gr,clocks.mem",
+        "--format=csv,noheader,nounits",
+    ]);
+    let Some(o) = out else { return Vec::new() };
     String::from_utf8_lossy(&o.stdout).lines().filter_map(parse_gpu_line).collect()
 }
 
@@ -303,9 +319,9 @@ pub fn parse_gpu_line(line: &str) -> Option<Gpu> {
 
 /// pid → VRAM bytes of GPU compute processes.
 fn gpu_apps() -> HashMap<u32, u64> {
-    let out = Command::new("nvidia-smi").args(["--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"]).output();
+    let out = nvidia_smi(&["--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"]);
     let mut m = HashMap::new();
-    if let Ok(o) = out {
+    if let Some(o) = out {
         for l in String::from_utf8_lossy(&o.stdout).lines() {
             if let Some((p, v)) = l.split_once(',') {
                 if let (Ok(p), Ok(v)) = (p.trim().parse::<u32>(), v.trim().parse::<u64>()) {
@@ -350,7 +366,7 @@ fn proc_times(pid: u32) -> Option<(u64, u64)> {
 
 pub fn parse_proc_stat(s: &str) -> Option<(u64, u64)> {
     // the command name is in parentheses and may contain spaces
-    let rest = &s[s.rfind(')')? + 2..];
+    let rest = s.get(s.rfind(')')? + 2..)?; // a cut read must not panic
     let f: Vec<&str> = rest.split_whitespace().collect();
     // after ")": state is field 3, utime 14, stime 15, starttime 22 → index -3
     let get = |i: usize| f.get(i - 3).and_then(|v| v.parse::<u64>().ok());
@@ -390,6 +406,8 @@ mod tests {
         // pid (comm with space) state … utime=14 stime=15 … starttime=22
         let st = "4242 (llama bin) S 1 2 3 4 5 6 7 8 9 10 500 70 0 0 20 0 30 0 12345 999";
         assert_eq!(parse_proc_stat(st), Some((570, 12345)));
+        assert_eq!(parse_proc_stat("4242 (llama)"), None); // cut read
+        assert_eq!(parse_proc_stat("4242 (llama) "), None);
 
         let m = parse_meminfo("MemTotal: 100 kB\nMemAvailable: 40 kB\nSwapTotal: 8 kB\nSwapFree: 6 kB\n");
         assert_eq!((m.total, m.available, m.swap_total, m.swap_free), (102400, 40960, 8192, 6144));
