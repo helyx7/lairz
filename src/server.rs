@@ -51,6 +51,45 @@ fn own_exec_start(unit: &str) -> Option<String> {
     exec_start_in(&text)
 }
 
+/// Other drop-ins of the unit that set `ExecStart` (ours excluded): with
+/// one of them, ours would silently replace or lose to it.
+fn other_exec_dropins(unit: &str) -> Vec<String> {
+    let Ok(out) = Command::new("systemctl").args(["--user", "show", "-P", "DropInPaths", unit]).output() else { return Vec::new() };
+    String::from_utf8_lossy(&out.stdout)
+        .split_whitespace()
+        .filter(|p| !p.ends_with("/lairz.conf"))
+        .filter(|p| std::fs::read_to_string(p).is_ok_and(|t| sets_exec_start(&t)))
+        .map(String::from)
+        .collect()
+}
+
+/// Does a unit/drop-in text set ExecStart (to a command, not only reset it)?
+pub fn sets_exec_start(text: &str) -> bool {
+    text.lines().any(|l| l.trim().strip_prefix("ExecStart=").is_some_and(|v| !v.trim().is_empty()))
+}
+
+/// Remove `flags` (and the value after each) from a command line, so the
+/// values LairZ appends are the only ones (also `--flag=value`).
+pub fn strip_flags(exec: &str, flags: &[&str]) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    let mut skip = false;
+    for t in exec.split_whitespace() {
+        if skip {
+            skip = false;
+            continue;
+        }
+        if flags.contains(&t) {
+            skip = true;
+            continue;
+        }
+        if flags.iter().any(|f| f.starts_with("--") && t.starts_with(&format!("{f}="))) {
+            continue;
+        }
+        out.push(t);
+    }
+    out.join(" ")
+}
+
 /// Last non-empty `ExecStart=` value in a unit file (joins `\` continuations).
 pub fn exec_start_in(unit_text: &str) -> Option<String> {
     let mut joined: Vec<String> = Vec::new();
@@ -73,12 +112,22 @@ pub fn exec_start_in(unit_text: &str) -> Option<String> {
         .find(|v| !v.is_empty())
 }
 
-/// The program `ExecStart` runs, with systemd's `%h` expanded.
+/// The program `ExecStart` runs, with systemd's `%h` expanded; a quoted
+/// path is read whole. None when it can't be known here (a `$VAR`).
 fn program(exec: &str) -> Option<PathBuf> {
-    let first = exec.split_whitespace().next()?;
-    let first = first.trim_start_matches(['-', '@', ':', '+', '!']);
-    let home = dirs::home_dir()?;
-    Some(PathBuf::from(first.replace("%h", &home.display().to_string())))
+    program_in(exec, &dirs::home_dir()?.display().to_string())
+}
+
+pub fn program_in(exec: &str, home: &str) -> Option<PathBuf> {
+    let e = exec.trim_start().trim_start_matches(['-', '@', ':', '+', '!']);
+    let first = match e.strip_prefix('"') {
+        Some(rest) => rest.split_once('"')?.0.to_string(),
+        None => e.split_whitespace().next()?.to_string(),
+    };
+    if first.contains('$') {
+        return None;
+    }
+    Some(PathBuf::from(first.replace("%h", home)))
 }
 
 /// A start script that never passes its arguments on would silently ignore ours.
@@ -98,13 +147,26 @@ fn render(exec: &str, args: &[String]) -> String {
 /// remove it) and reload systemd if it changed. Ok(true) = changed.
 pub fn sync(m: &Model) -> Result<bool, String> {
     let Some(unit) = m.unit.as_deref() else { return Ok(false) };
-    let path = dropin_path(unit).ok_or("no home folder")?;
+    let path = dropin_path(unit).ok_or_else(|| format!("bad unit name `{unit}`"))?;
     let args = extra_args(m);
     let old = std::fs::read_to_string(&path).ok();
     let new = if args.is_empty() {
         None
     } else {
         let exec = own_exec_start(unit).ok_or_else(|| format!("can't read ExecStart of {unit}"))?;
+        let others = other_exec_dropins(unit);
+        if !others.is_empty() {
+            return Err(format!("{} also sets ExecStart; edit it or remove it", others.join(", ")));
+        }
+        // only one value per flag: drop the unit's own -c/-t before ours
+        let mut flags: Vec<&str> = Vec::new();
+        if m.ctx.is_some() {
+            flags.extend(["-c", "--ctx-size"]);
+        }
+        if m.threads.is_some() {
+            flags.extend(["-t", "--threads"]);
+        }
+        let exec = strip_flags(&exec, &flags);
         if let Some(p) = program(&exec) {
             if std::fs::read_to_string(&p).is_ok_and(|t| script_drops_args(&t)) {
                 return Err(format!("{} ignores extra arguments (no \"$@\")", p.display()));
@@ -164,6 +226,17 @@ mod tests {
         assert!(script_drops_args("#!/bin/bash\nexec llama serve -m x\n"));
         assert!(!script_drops_args("#!/bin/bash\nexec llama serve -m x \"$@\"\n"));
         assert!(!script_drops_args("\x7fELF binary"));
+    }
+
+    #[test]
+    fn flags_programs_and_dropins() {
+        assert_eq!(strip_flags("/bin/llama serve -m a -c 4096 -t 8 --port 1", &["-c", "--ctx-size"]), "/bin/llama serve -m a -t 8 --port 1");
+        assert_eq!(strip_flags("x --ctx-size=4096 --threads 8 y", &["-c", "--ctx-size", "-t", "--threads"]), "x y");
+        assert_eq!(program_in("%h/.local/bin/start.sh -x", "/home/u"), Some(PathBuf::from("/home/u/.local/bin/start.sh")));
+        assert_eq!(program_in("-\"/opt/my app/run\" --a", "/h"), Some(PathBuf::from("/opt/my app/run")));
+        assert_eq!(program_in("${BIN} serve", "/h"), None);
+        assert!(sets_exec_start("[Service]\nExecStart=\nExecStart=/bin/x\n"));
+        assert!(!sets_exec_start("[Service]\nExecStart=\nEnvironment=A=1\n"));
     }
 
     #[test]

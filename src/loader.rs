@@ -68,6 +68,7 @@ fn pid_on(port: u16) -> Option<u32> {
     String::from_utf8_lossy(&out.stdout)
         .lines()
         .filter_map(crate::sampler::parse_pgrep_line)
+        .filter(|(pid, _)| crate::sampler::is_server_comm(std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default().trim()))
         .find(|(_, p)| *p == port)
         .map(|(pid, _)| pid)
 }
