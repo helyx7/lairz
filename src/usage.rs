@@ -22,6 +22,9 @@ pub struct Entry {
     /// the server's context window (tokens, 0 = unknown)
     #[serde(default)]
     pub ctx: u64,
+    /// prompt processing speed of that answer (tokens/s, 0 = unknown)
+    #[serde(default)]
+    pub pp: f64,
 }
 
 impl Entry {
@@ -187,15 +190,35 @@ pub fn by_model(entries: &[Entry]) -> Vec<(String, u64, u64, u64, bool)> {
     out
 }
 
-/// Per model: (average tokens/s over answers that have it, largest context
-/// used = prompt + completion, context window). Zeros when unknown.
-pub fn speed_ctx(entries: &[Entry], model: &str) -> (f64, u64, u64) {
+/// Speed of a model over answers that have it: tokens / total time, so a
+/// long answer counts for its length (not a plain mean of per-answer rates).
+fn weighted_rate(pairs: impl Iterator<Item = (u64, f64)>) -> f64 {
+    let (mut tok, mut secs) = (0.0, 0.0);
+    for (n, rate) in pairs.filter(|(n, r)| *n > 0 && *r > 0.0) {
+        tok += n as f64;
+        secs += n as f64 / rate;
+    }
+    if secs > 0.0 { tok / secs } else { 0.0 }
+}
+
+/// Per model: (generation tokens/s, prompt tokens/s, largest context used
+/// = prompt + completion, context window). Zeros when unknown.
+pub fn speed_ctx(entries: &[Entry], model: &str) -> (f64, f64, u64, u64) {
     let es: Vec<&Entry> = entries.iter().filter(|e| e.model == model).collect();
-    let sp: Vec<f64> = es.iter().map(|e| e.tps).filter(|t| *t > 0.0).collect();
-    let avg = if sp.is_empty() { 0.0 } else { sp.iter().sum::<f64>() / sp.len() as f64 };
+    let gen = weighted_rate(es.iter().map(|e| (e.completion, e.tps)));
+    let pp = weighted_rate(es.iter().map(|e| (e.prompt, e.pp)));
     let used = es.iter().filter(|e| !e.est).map(|e| e.total()).max().unwrap_or(0);
     let ctx = es.iter().map(|e| e.ctx).max().unwrap_or(0);
-    (avg, used, ctx)
+    (gen, pp, used, ctx)
+}
+
+/// Month numbers from the daily totals: (days used, average per used day,
+/// busiest day and its tokens).
+pub fn month_summary(daily: &[u64]) -> (usize, u64, Option<(u32, u64)>) {
+    let used: Vec<u64> = daily.iter().copied().filter(|v| *v > 0).collect();
+    let avg = if used.is_empty() { 0 } else { used.iter().sum::<u64>() / used.len() as u64 };
+    let busiest = daily.iter().enumerate().filter(|(_, v)| **v > 0).max_by_key(|(_, v)| **v).map(|(i, v)| (i as u32 + 1, *v));
+    (used.len(), avg, busiest)
 }
 
 /// Total tokens per day (index 0 = day 1), optionally for one model.
@@ -240,8 +263,23 @@ pub fn nice_max(v: u64) -> u64 {
 mod tests {
     use super::*;
 
+    #[test]
+    fn speeds_are_weighted_and_summary() {
+        let mut a = e(1, "m", 1000, 100);
+        a.tps = 10.0; // 10 s
+        a.pp = 500.0; // 2 s
+        let mut b = e(2, "m", 0, 900);
+        b.tps = 90.0; // 10 s
+        let (gen, pp, used, _) = speed_ctx(&[a, b], "m");
+        assert!((gen - 50.0).abs() < 1e-9, "{gen}"); // 1000 tokens in 20 s
+        assert!((pp - 500.0).abs() < 1e-9);
+        assert_eq!(used, 1100);
+        assert_eq!(month_summary(&[0, 300, 0, 100]), (2, 200, Some((2, 300))));
+        assert_eq!(month_summary(&[0, 0]), (0, 0, None));
+    }
+
     fn e(ts: u64, model: &str, p: u64, c: u64) -> Entry {
-        Entry { ts, profile: "x".into(), model: model.into(), prompt: p, completion: c, est: false, tps: 0.0, ctx: 0 }
+        Entry { ts, profile: "x".into(), model: model.into(), prompt: p, completion: c, est: false, tps: 0.0, ctx: 0, pp: 0.0 }
     }
 
     #[test]
