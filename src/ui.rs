@@ -249,17 +249,276 @@ pub(crate) fn row_style(sel: bool) -> Style {
     }
 }
 
+/// Width of the menu list when the detail panel sits beside it.
+const SIDE_W: u16 = 50;
+
 fn draw_menu(f: &mut Frame, area: Rect, app: &App) {
+    // wide window: list on the left, the selected row's details on the right
+    if area.width >= SIDE_W + 44 {
+        let left = Rect { width: SIDE_W, ..area };
+        let right = Rect { x: area.x + SIDE_W + 1, width: area.width - SIDE_W - 1, ..area };
+        draw_menu_list(f, left, app, true);
+        draw_side(f, right, menu_detail(app, right.width as usize));
+        return;
+    }
+    draw_menu_list(f, area, app, false);
+}
+
+/// Detail panel: a thin rule on its left edge, then the lines (each one
+/// ends with "…" at a word instead of being cut at the edge).
+pub(crate) fn draw_side(f: &mut Frame, area: Rect, lines: Vec<Line<'static>>) {
+    let w = area.width.saturating_sub(2) as usize;
+    let lines: Vec<Line> = lines.into_iter().map(|l| fit_line(l, w)).collect();
+    let block = Block::default().borders(Borders::LEFT).border_style(Style::default().fg(th().rule));
+    f.render_widget(Paragraph::new(lines).block(block), Rect { y: area.y + 1, height: area.height.saturating_sub(1), ..area });
+}
+
+/// A line that fits `w` columns: too long, it is cut at a word (or a
+/// path/dash boundary) and ends with "…"; styles are kept.
+pub(crate) fn fit_line(line: Line<'static>, w: usize) -> Line<'static> {
+    use unicode_width::UnicodeWidthStr;
+    if line.width() <= w || w < 2 {
+        return line;
+    }
+    let mut out: Vec<Span<'static>> = Vec::new();
+    let mut used = 0usize;
+    for sp in line.spans {
+        let sw = sp.content.width();
+        if used + sw <= w - 1 {
+            used += sw;
+            out.push(sp);
+            continue;
+        }
+        let room = w - 1 - used;
+        let mut cut = String::new();
+        let mut cw = 0;
+        for ch in sp.content.chars() {
+            let c = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+            if cw + c > room {
+                break;
+            }
+            cut.push(ch);
+            cw += c;
+        }
+        // end at a word when one is near: a space first ("t/s" stays whole),
+        // else a path/dash boundary
+        let near = |i: usize| cut.len() - i <= 20 && i > 0;
+        if let Some(i) = cut.rfind(' ').filter(|i| near(*i)).or_else(|| cut.rfind(['/', '-', '_']).filter(|i| near(*i))) {
+            cut.truncate(i);
+        }
+        let cut = cut.trim_end().trim_end_matches(['·', ',', ';']).trim_end().to_string();
+        if cut.trim().is_empty() {
+            // nothing useful of this part fits: drop it (no lone "…")
+            break;
+        }
+        out.push(Span::styled(cut, sp.style));
+        out.push(Span::styled("…", Style::default().fg(DIM)));
+        break;
+    }
+    Line::from(out)
+}
+
+/// Key hints as lines of at most `w` columns (a second line when needed).
+pub(crate) fn keys_lines(k: &[(&str, &str)], w: usize) -> Vec<Line<'static>> {
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut cur: Vec<Span<'static>> = vec![Span::raw("   ")];
+    let mut cw = 3;
+    for (key, what) in k {
+        let item = key.chars().count() + 1 + what.chars().count();
+        if cw > 3 && cw + 5 + item > w {
+            lines.push(Line::from(std::mem::replace(&mut cur, vec![Span::raw("   ")])));
+            cw = 3;
+        }
+        if cw > 3 {
+            cur.push(Span::styled("  ·  ", Style::default().fg(DIM)));
+            cw += 5;
+        }
+        cur.push(Span::styled(key.to_string(), Style::default().fg(WHITE).add_modifier(Modifier::BOLD)));
+        cur.push(Span::styled(format!(" {what}"), Style::default().fg(DIM)));
+        cw += item;
+    }
+    lines.push(Line::from(cur));
+    lines
+}
+
+/// Shorten a path or file name keeping its first part and its end, cut at
+/// "/" "-" "_" boundaries: "~/models/…/Huihui-Qwen3.6-35B-A3B/",
+/// "Inkling-…-UD-Q4_K_M.gguf".
+fn cut_path(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        return s.to_string();
+    }
+    let seps = ['/', '-', '_'];
+    // head: up to the 2nd "/" of a path ("~/models/"), else the first word
+    let head_end = if s.contains('/') {
+        s.match_indices('/').nth(1).map(|(i, _)| i + 1)
+    } else {
+        s.find(seps).map(|i| i + 1)
+    };
+    if let Some(h) = head_end {
+        let head = &s[..h];
+        let room = n.saturating_sub(head.chars().count() + 1);
+        if room >= 8 {
+            let tail = cut_start(&s[h..], room + 1); // "…tail"
+            return format!("{head}{tail}");
+        }
+    }
+    cut_start(s, n)
+}
+
+/// Shorten from the start at a "/" "-" "_" boundary, keeping the end.
+fn cut_start(s: &str, n: usize) -> String {
+    if s.chars().count() <= n || n < 4 {
+        return s.to_string();
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let start = chars.len() - (n - 1);
+    // move right to the next boundary so no word is split
+    let mut i = start;
+    while i < chars.len() && !matches!(chars[i - 1], '/' | '-' | '_') {
+        i += 1;
+    }
+    let i = if i >= chars.len().saturating_sub(4) { start } else { i };
+    format!("…{}", chars[i..].iter().collect::<String>())
+}
+
+/// "key   value" row of a detail panel.
+fn kv(k: &str, v: String) -> Line<'static> {
+    Line::from(vec![Span::styled(format!("   {k:<10}"), Style::default().fg(th().dim)), Span::styled(v, Style::default().fg(FG))])
+}
+
+/// Title row of a detail panel.
+fn side_title(t: String) -> Line<'static> {
+    Line::from(Span::styled(format!("   {t}"), Style::default().fg(WHITE).add_modifier(Modifier::BOLD)))
+}
+
+/// What the detail panel says about the selected menu row.
+fn menu_detail(app: &App, width: usize) -> Vec<Line<'static>> {
+    let mut l: Vec<Line<'static>> = Vec::new();
+    let kw = width.saturating_sub(2);
+    let n = app.models.len();
+    let i = app.menu_idx;
+    if let Some(m) = app.models.get(i) {
+        let up = app.running.get(i).copied().unwrap_or(false);
+        l.push(side_title(m.label.clone()));
+        l.push(Line::from(vec![
+            Span::raw("   "),
+            Span::styled(if up { "● running" } else { "○ stopped" }, Style::default().fg(if up { Color::Green } else { DIM }).add_modifier(Modifier::BOLD)),
+            Span::styled(format!("  ·  :{}  ·  {}", m.port, m.backend.tag()), Style::default().fg(DIM)),
+        ]));
+        l.push(Line::from(""));
+        let (size, exists) = app.sizes.get(i).cloned().unwrap_or_default();
+        // the free-text size field, unless it only repeats the file size
+        let quant = if m.size.is_empty() || m.size.contains("GB") || m.size.contains("MB") { String::new() } else { format!("  ·  {}", m.size) };
+        l.push(kv("file", if exists { format!("{size}{quant}") } else { "missing".into() }));
+        let p = std::path::Path::new(&m.path);
+        let room = width.saturating_sub(15);
+        if let Some(dir) = p.parent() {
+            l.push(kv("", cut_path(&format!("{}/", crate::app::tilde(dir)), room)));
+        }
+        l.push(kv("", cut_path(&p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default(), room)));
+        l.push(kv("vision", if m.mmproj.is_some() { "yes · /image works".into() } else { "no".into() }));
+        let srv = |v: Option<u32>| v.map_or("server's own".to_string(), |v| v.to_string());
+        l.push(kv("context", srv(m.ctx)));
+        l.push(kv("threads", srv(m.threads)));
+        l.push(kv("unit", m.unit.clone().unwrap_or_else(|| "none (start it yourself)".into())));
+        let (gen, pp, used, _) = crate::usage::speed_ctx(&app.menu_recent, &m.label);
+        let answers = app.menu_recent.iter().filter(|e| e.model == m.label).count();
+        if answers > 0 {
+            l.push(Line::from(""));
+            let mut s = format!("{answers} answers");
+            if gen > 0.0 {
+                s.push_str(&format!("  ·  write {}", rate(gen)));
+            }
+            if pp > 0.0 {
+                s.push_str(&format!("  ·  read {}", rate(pp)));
+            }
+            l.push(kv("month", s));
+            if used > 0 {
+                l.push(kv("", format!("largest context used {}", crate::usage::short(used))));
+            }
+        }
+        if let Some(note) = &m.note {
+            l.push(Line::from(""));
+            l.push(Line::from(Span::styled(format!("   ⚠ {note}"), Style::default().fg(Color::Rgb(200, 160, 60)))));
+        }
+        l.push(Line::from(""));
+        let mut k = vec![("⏎", "chat")];
+        if m.unit.is_some() {
+            k.push(("x", if up { "stop" } else { "start" }));
+            if up {
+                k.push(("R", "restart"));
+            }
+        }
+        l.extend(keys_lines(&k, kw));
+    } else if i == n {
+        let c = &app.cfg;
+        l.push(side_title("Settings".into()));
+        l.push(Line::from(Span::styled("   how the models think and how LairZ looks", Style::default().fg(DIM))));
+        l.push(Line::from(""));
+        l.push(kv("effort", crate::app::effort_desc(c, &c.effort)));
+        l.push(kv("reasoning", c.reasoning.clone()));
+        l.push(kv("temp", format!("{:.2}", c.temp)));
+        l.push(kv("art size", c.art_size.clone()));
+        l.push(kv("updates", if c.update_check == "on" { "checked at start".into() } else { "not checked".into() }));
+        l.push(Line::from(""));
+        l.extend(keys_lines(&[("⏎", "open"), ("s", "from anywhere")], kw));
+    } else if i == n + 1 {
+        let list = crate::profile::list();
+        l.push(side_title("Profiles".into()));
+        l.push(Line::from(Span::styled("   each with its own look, models and settings", Style::default().fg(DIM))));
+        l.push(Line::from(""));
+        let name = |slug: &str, p: &crate::profile::Profile| if slug == crate::profile::DEFAULT { format!("◭ {}", p.title.to_lowercase()) } else { p.title.clone() };
+        let nw = list.iter().map(|(s, p)| name(s, p).chars().count()).max().unwrap_or(0);
+        for (slug, p) in &list {
+            let active = *slug == app.cfg.profile;
+            l.push(Line::from(vec![
+                Span::styled(if active { "   ★ " } else { "     " }, Style::default().fg(Color::Rgb(230, 190, 80))),
+                Span::styled(
+                    format!("{:<nw$}", name(slug, p)),
+                    Style::default().fg(if slug == crate::profile::DEFAULT { Color::Rgb(140, 140, 140) } else if active { WHITE } else { FG }),
+                ),
+                Span::styled(format!("   {} · {}", p.theme_name(), p.art_name()), Style::default().fg(DIM)),
+            ]));
+        }
+        l.push(Line::from(""));
+        l.extend(keys_lines(&[("⏎", "manage"), ("p", "from anywhere")], kw));
+    } else if i == n + 2 {
+        let month: u64 = app.menu_recent.iter().map(|e| e.total()).sum();
+        let up = app.running.iter().filter(|r| **r).count();
+        l.push(side_title("Stats".into()));
+        l.push(Line::from(Span::styled("   live system and token history", Style::default().fg(DIM))));
+        l.push(Line::from(""));
+        l.push(kv("servers", format!("{up} of {n} running")));
+        l.push(kv("tokens", format!("{} this month · {} answers", crate::usage::short(month), app.menu_recent.len())));
+        l.push(Line::from(""));
+        l.extend(keys_lines(&[("⏎", "open"), ("t", "from anywhere")], kw));
+    } else {
+        l.push(side_title("Quit".into()));
+        let up = app.running.iter().filter(|r| **r).count();
+        l.push(Line::from(Span::styled("   closes LairZ", Style::default().fg(DIM))));
+        if up > 0 {
+            l.push(Line::from(Span::styled(format!("   {up} model server{} still running · x on a model stops it", if up == 1 { "" } else { "s" }), Style::default().fg(DIM))));
+        }
+        l.push(Line::from(""));
+        l.extend(keys_lines(&[("⏎", "quit"), ("q", "from anywhere")], kw));
+    }
+    l
+}
+
+/// The menu list. `side`: the detail panel beside it shows port, backend
+/// and notes, so the list keeps only number, status, name and size.
+fn draw_menu_list(f: &mut Frame, area: Rect, app: &App, side: bool) {
     let area = pad(area);
     let w = area.width as usize;
     let h = area.height as usize;
     // columns that fit: label always, then size, port, backend
     let fixed = 4 + 2 + 2; // marker, number, dot
     let show_size = w >= fixed + 14 + 10;
-    let show_port = w >= fixed + 20 + 10 + 6;
-    let show_tag = w >= fixed + 28 + 10 + 6 + 9;
+    let show_port = !side && w >= fixed + 20 + 10 + 6;
+    let show_tag = !side && w >= fixed + 28 + 10 + 6 + 9;
     let extra = if show_size { 10 } else { 0 } + if show_port { 6 } else { 0 } + if show_tag { 9 } else { 0 };
-    let label_w = w.saturating_sub(fixed + extra).clamp(6, 28);
+    let label_w = w.saturating_sub(fixed + extra).clamp(6, if side { 34 } else { 28 });
     let fit = |s: &str, n: usize| -> String {
         if s.chars().count() <= n {
             format!("{s:<n$}")
@@ -296,7 +555,7 @@ fn draw_menu(f: &mut Frame, area: Rect, app: &App) {
             row.push(Span::styled(m.backend.tag().to_string(), Style::default().fg(th().dim)));
         }
         let mut block = vec![Line::from(row)];
-        if let Some(note) = &m.note {
+        if let (false, Some(note)) = (side, &m.note) {
             block.push(Line::from(Span::styled(
                 fit(&format!("        ⚠ {note}"), w).trim_end().to_string(),
                 Style::default().fg(Color::Rgb(200, 160, 60)),
@@ -403,27 +662,115 @@ fn setting_rows(app: &App) -> Vec<(&'static str, String, String)> {
         ("update check", c.update_check.clone(), "on · off (at start)".into()),
         ("think preview", c.think_preview.clone(), "mini · medium · off".into()),
         ("art size", c.art_size.clone(), "compact · large".into()),
+        ("pc info", if c.pc_info { "on".into() } else { "off".into() }, "PC specs sent to the models".into()),
     ]
 }
 
 fn draw_settings(f: &mut Frame, area: Rect, app: &App) {
     let rows = setting_rows(app);
+    // wide window: names + values on the left, the selected one explained on the right
+    let side = area.width >= SIDE_W + 44;
     let mut lines: Vec<Line> = vec![title("SETTINGS"), Line::from("")];
     for (i, (name, val, hint)) in rows.iter().enumerate() {
         let sel = app.settings_idx == i;
-        lines.push(Line::from(vec![
+        // a thin gap between the chat, server and app groups
+        if side && matches!(i, 3 | 7) {
+            lines.push(Line::from(""));
+        }
+        let mut row = vec![
             marker(sel),
-            Span::styled(format!("{:<13}", name), row_style(sel)),
+            Span::styled(format!("{:<14}", name), row_style(sel)),
             Span::styled("◂ ", Style::default().fg(th().dim)),
             Span::styled(
                 format!("{:^9}", val),
                 Style::default().fg(th().accent).add_modifier(Modifier::BOLD),
             ),
             Span::styled(" ▸", Style::default().fg(th().dim)),
-            Span::styled(format!("   {hint}"), Style::default().fg(DIM)),
-        ]));
+        ];
+        if !side {
+            row.push(Span::styled(format!("   {hint}"), Style::default().fg(DIM)));
+        }
+        lines.push(Line::from(row));
     }
-    f.render_widget(Paragraph::new(lines), pad(area));
+    if !side {
+        let a = pad(area);
+        let w = a.width as usize;
+        let mut lines: Vec<Line> = lines.into_iter().map(|l| fit_line(l, w)).collect();
+        // short window: the title stays, the rows scroll so the selected
+        // one is always visible
+        let h = a.height as usize;
+        if lines.len() > h && h > 3 {
+            let mut rows = lines.split_off(2); // keep title + blank
+            let room = h - 2;
+            let first = (app.settings_idx + 1).saturating_sub(room).min(rows.len() - room);
+            lines.extend(rows.drain(first..first + room));
+        }
+        f.render_widget(Paragraph::new(lines), a);
+        return;
+    }
+    let left = Rect { width: SIDE_W, ..area };
+    let right = Rect { x: area.x + SIDE_W + 1, width: area.width - SIDE_W - 1, ..area };
+    f.render_widget(Paragraph::new(lines), pad(left));
+    let (name, val, hint) = rows.get(app.settings_idx).cloned().unwrap_or_default();
+    let (what, when) = setting_help(app.settings_idx);
+    let mut d = vec![Line::from(""), side_title(name.to_string())];
+    d.push(Line::from(vec![
+        Span::styled("   current  ", Style::default().fg(th().dim)),
+        Span::styled(val, Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
+        Span::styled(if hint.is_empty() { String::new() } else { format!("   {hint}") }, Style::default().fg(DIM)),
+    ]));
+    d.push(Line::from(""));
+    for l in wrap_words(what, (right.width as usize).saturating_sub(6)) {
+        d.push(Line::from(Span::styled(format!("   {l}"), Style::default().fg(FG))));
+    }
+    d.push(Line::from(""));
+    d.push(kv("applies", when.to_string()));
+    d.push(Line::from(""));
+    d.push(Line::from(vec![
+        Span::styled("   ◂ ▸", Style::default().fg(WHITE).add_modifier(Modifier::BOLD)),
+        Span::styled(" change  ·  ", Style::default().fg(DIM)),
+        Span::styled("↑↓", Style::default().fg(WHITE).add_modifier(Modifier::BOLD)),
+        Span::styled(" pick  ·  ", Style::default().fg(DIM)),
+        Span::styled("esc", Style::default().fg(WHITE).add_modifier(Modifier::BOLD)),
+        Span::styled(" back", Style::default().fg(DIM)),
+    ]));
+    draw_side(f, right, d);
+}
+
+/// (what it does, when it takes effect) for each settings row, in
+/// `setting_rows` order.
+fn setting_help(i: usize) -> (&'static str, &'static str) {
+    match i {
+        0 => ("How long the model may think before it answers: low and medium cap the thinking tokens (limits below), high lets it think as long as it wants.", "next message"),
+        1 => ("Most thinking tokens the model may use when effort is low. More = better answers to hard questions, but slower.", "next message"),
+        2 => ("Most thinking tokens the model may use when effort is medium. Never lower than the low limit.", "next message"),
+        3 => ("Context window of this model's server: how much of the chat (and files) it can keep in mind. Bigger uses more VRAM/RAM.", "server restart (R in the menu)"),
+        4 => ("CPU threads this model's server uses for the layers that don't fit on the GPU.", "server restart (R in the menu)"),
+        5 => ("Randomness of the answers: low = focused and repeatable, high = more varied and creative.", "next message"),
+        6 => ("Thinking on, off, or auto (what the server does by default). Off gives fast, direct answers.", "next message"),
+        7 => ("Lines the chat moves per mouse-wheel step.", "now"),
+        8 => ("Look for a newer LairZ version in your source checkout when LairZ starts (quietly, in the background).", "next start"),
+        9 => ("How much of the model's live thinking shows while it reasons: 2 lines, 5 lines, or none.", "now"),
+        10 => ("Art next to the logo: compact (close to the logo's height) or large (the full piece).", "now"),
+        _ => ("Tell the models about this PC (OS, CPU, GPU and VRAM, RAM, desktop, shell, package managers) so advice and commands fit it. Read-only facts; no user name, host name or paths.", "next message"),
+    }
+}
+
+/// Split text into lines of at most `w` columns at spaces.
+fn wrap_words(t: &str, w: usize) -> Vec<String> {
+    let mut out = vec![String::new()];
+    for word in t.split_whitespace() {
+        let cur = out.last_mut().unwrap();
+        if !cur.is_empty() && cur.chars().count() + 1 + word.chars().count() > w.max(10) {
+            out.push(word.to_string());
+        } else {
+            if !cur.is_empty() {
+                cur.push(' ');
+            }
+            cur.push_str(word);
+        }
+    }
+    out
 }
 
 /// CPU and GPU utilisation as two curves (Braille line chart).
@@ -1017,7 +1364,7 @@ fn draw_settings_modal(f: &mut Frame, area: Rect, app: &App) {
         let sel = app.settings_idx == i;
         lines.push(Line::from(vec![
             Span::styled(if sel { " ▌ " } else { "   " }, Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
-            Span::styled(format!("{:<13}", name), row_style(sel)),
+            Span::styled(format!("{:<14}", name), row_style(sel)),
             Span::styled("◂ ", Style::default().fg(th().dim)),
             Span::styled(format!("{:^9}", val), Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
             Span::styled(" ▸", Style::default().fg(th().dim)),

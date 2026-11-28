@@ -17,6 +17,7 @@ mod sampler;
 mod server;
 mod setup;
 mod skills;
+mod sysinfo;
 mod stats;
 mod ui;
 mod update;
@@ -173,9 +174,17 @@ fn cmd_update(fetched: bool) -> io::Result<()> {
             Command::new("git").args(["-C", repo.to_str().unwrap(), "merge", "--ff-only", "-q", "origin/main"]),
         )?;
     } else {
+        // fetch + fast-forward to origin/main, not `git pull`: with
+        // pull.rebase=true and a second fetch running at the same time
+        // (FETCH_HEAD with several branches) pull fails with
+        // "Cannot rebase onto multiple branches"
         step(
-            "git pull",
-            Command::new("git").args(["-C", repo.to_str().unwrap(), "pull", "--ff-only"]),
+            "git fetch",
+            Command::new("git").args(["-C", repo.to_str().unwrap(), "fetch", "--quiet", "origin", "main"]),
+        )?;
+        step(
+            "git merge",
+            Command::new("git").args(["-C", repo.to_str().unwrap(), "merge", "--ff-only", "-q", "origin/main"]),
         )?;
     }
     step(

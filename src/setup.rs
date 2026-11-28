@@ -9,7 +9,7 @@
 use crate::app::{App, Look, Screen};
 use crate::profile::{self, Profile};
 use crate::theme::{self, th, Theme, PALETTES};
-use crate::ui::{centered_rect, title_spans, welcome_lines, DIM, FG, WHITE};
+use crate::ui::{centered_rect, fit_line, keys_lines, title_spans, welcome_lines, DIM, FG, WHITE};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::prelude::*;
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
@@ -212,6 +212,69 @@ impl Wizard {
 }
 
 // ---------------------------------------------------------------- alias ----
+
+/// Detail panel of the profile manager: everything about the highlighted
+/// profile (or what "new profile" does).
+fn profile_detail(app: &App, width: usize) -> Vec<Line<'static>> {
+    let kw = width.saturating_sub(2);
+    let kv = |k: &str, v: String| Line::from(vec![Span::styled(format!("   {k:<10}"), Style::default().fg(th().dim)), Span::styled(v, Style::default().fg(FG))]);
+    let title = |t: String, c: Color| Line::from(Span::styled(format!("   {t}"), Style::default().fg(c).add_modifier(Modifier::BOLD)));
+    let mut l: Vec<Line<'static>> = Vec::new();
+    let Some((slug, p)) = app.prof_list.get(app.prof_idx) else {
+        l.push(title("New profile".into(), WHITE));
+        l.push(Line::from(Span::styled("   a new look with its own models and settings", Style::default().fg(DIM))));
+        l.push(Line::from(""));
+        l.push(kv("steps", "name · theme · art · models · settings · review".into()));
+        l.push(kv("room", format!("{} of {} used (+ default)", profile::user_count(&app.prof_list), profile::MAX)));
+        l.push(Line::from(""));
+        l.extend(keys_lines(&[("⏎", "create")], kw));
+        return l;
+    };
+    let default = slug == profile::DEFAULT;
+    let active = *slug == app.cfg.profile;
+    l.push(title(if default { "◭ default".into() } else { p.title.clone() }, if default { GREY } else { WHITE }));
+    let mut tags = Vec::new();
+    if active {
+        tags.push("★ in use");
+    }
+    if default {
+        tags.push("built-in · can't be deleted");
+    }
+    if !tags.is_empty() {
+        l.push(Line::from(Span::styled(format!("   {}", tags.join("  ·  ")), Style::default().fg(if active { Color::Rgb(230, 190, 80) } else { DIM }))));
+    }
+    l.push(Line::from(""));
+    let t = p.theme();
+    let mut sw = vec![Span::styled(format!("   {:<10}", "theme"), Style::default().fg(th().dim))];
+    sw.extend(swatch(t.top, t.bottom, 10));
+    sw.push(Span::styled(format!("  {}", p.theme_name()), Style::default().fg(FG)));
+    l.push(Line::from(sw));
+    l.push(kv("art", p.art_name()));
+    l.push(kv("logo", p.name.clone()));
+    l.push(Line::from(""));
+    let models = crate::model::registry_at(&profile::models_path(slug));
+    l.push(kv("models", format!("{}", models.len())));
+    for m in models.iter().take(6) {
+        l.push(Line::from(Span::styled(format!("             · {}", m.label), Style::default().fg(FG))));
+    }
+    if models.len() > 6 {
+        l.push(Line::from(Span::styled(format!("             … {} more", models.len() - 6), Style::default().fg(DIM))));
+    }
+    l.push(Line::from(""));
+    let s = &p.settings;
+    l.push(kv("effort", s.effort.clone()));
+    l.push(kv("reasoning", s.reasoning.clone()));
+    l.push(kv("temp", format!("{:.2}", s.temp)));
+    let mem = crate::memory::load(&crate::memory::profile_path(slug)).len();
+    l.push(kv("memory", format!("{mem} fact{}", if mem == 1 { "" } else { "s" })));
+    l.push(Line::from(""));
+    let mut keys = vec![("⏎", "switch"), ("e", "look"), ("m", "models"), ("r", "memory")];
+    if !default {
+        keys.push(("d", "delete"));
+    }
+    l.extend(keys_lines(&keys, kw));
+    l
+}
 
 /// Name color of the built-in default profile.
 const GREY: Color = Color::Rgb(140, 140, 140);
@@ -928,6 +991,8 @@ pub fn draw_profiles(f: &mut Frame, app: &App) {
     f.render_widget(Paragraph::new(Line::from(head)), chunks[0]);
     f.render_widget(Paragraph::new(preview), chunks[1]);
 
+    // wide window: names on the left, the highlighted profile in detail on the right
+    let side = chunks[2].width >= 94;
     let mut lines: Vec<Line> = vec![Line::from("")];
     for (i, (slug, p)) in app.prof_list.iter().enumerate() {
         let on = i == app.prof_idx;
@@ -947,8 +1012,10 @@ pub fn draw_profiles(f: &mut Frame, app: &App) {
             },
         ];
         row.extend(sw);
-        let mem = crate::memory::load(&crate::memory::profile_path(slug)).len();
-        row.push(Span::styled(format!("  {:<11} {:<10} {:<10} effort {:<7} {mem} memor{}", p.theme_name(), p.art_name(), models, p.settings.effort, if mem == 1 { "y" } else { "ies" }), Style::default().fg(DIM)));
+        if !side {
+            let mem = crate::memory::load(&crate::memory::profile_path(slug)).len();
+            row.push(Span::styled(format!("  {:<11} {:<10} {:<10} effort {:<7} {mem} memor{}", p.theme_name(), p.art_name(), models, p.settings.effort, if mem == 1 { "y" } else { "ies" }), Style::default().fg(DIM)));
+        }
         lines.push(Line::from(row));
     }
     if profile::user_count(&app.prof_list) < profile::MAX {
@@ -958,11 +1025,38 @@ pub fn draw_profiles(f: &mut Frame, app: &App) {
             Span::styled("＋ new profile", if on { Style::default().fg(WHITE).add_modifier(Modifier::BOLD) } else { Style::default().fg(th().accent) }),
         ]));
     }
-    f.render_widget(Paragraph::new(lines), chunks[2]);
-    f.render_widget(
-        Paragraph::new(hint("⏎ switch   n new   e look   m models   r memory   g global memory   c copy   d delete   esc back")),
-        chunks[3],
-    );
+    if side {
+        let left = Rect { width: 50, ..chunks[2] };
+        let right = Rect { x: chunks[2].x + 51, width: chunks[2].width - 51, ..chunks[2] };
+        f.render_widget(Paragraph::new(lines), left);
+        // short window: fewer model names, then fewer blank rows, so the
+        // keys at the bottom always show
+        let mut d = profile_detail(app, right.width as usize);
+        let room = right.height.saturating_sub(1) as usize;
+        while d.len() > room {
+            let model_row = d.iter().rposition(|l| l.spans.first().is_some_and(|s| s.content.starts_with("             ·")));
+            let blank = d.iter().rposition(|l| l.width() == 0);
+            match model_row.or(blank) {
+                Some(i) => {
+                    d.remove(i);
+                }
+                None => break,
+            }
+        }
+        crate::ui::draw_side(f, right, d);
+    } else {
+        let w = chunks[2].width as usize;
+        f.render_widget(Paragraph::new(lines.into_iter().map(|l| fit_line(l, w)).collect::<Vec<_>>()), chunks[2]);
+    }
+    // key hints: shorter on narrow windows; no "delete" on the default profile
+    let on_default = app.prof_list.get(app.prof_idx).is_some_and(|(s, _)| s == profile::DEFAULT);
+    let del = if on_default { "" } else { "   d delete" };
+    let full = format!("⏎ switch   n new   e look   m models   r memory   g global memory   c copy{del}   esc back");
+    let mid = format!("⏎ switch  n new  e look  m models  r mem  g global  c copy{}  esc", if on_default { "" } else { "  d del" });
+    let short = format!("⏎ n e m r g c{} esc", if on_default { "" } else { " d" });
+    let w = chunks[3].width as usize;
+    let txt = [full, mid, short].into_iter().find(|t| t.chars().count() + 2 <= w).unwrap_or_default();
+    f.render_widget(Paragraph::new(fit_line(hint(&txt), w)), chunks[3]);
 
     // popups
     if app.prof_confirm {

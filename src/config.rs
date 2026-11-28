@@ -36,6 +36,8 @@ pub struct Config {
     pub budget_low: u32,
     /// thinking-token limit for effort "medium" ("high" = no limit)
     pub budget_medium: u32,
+    /// send a short sheet about this PC (OS, CPU, GPU, RAM…) to the models
+    pub pc_info: bool,
 }
 
 impl Default for Config {
@@ -58,6 +60,7 @@ impl Default for Config {
             art_size: "compact".into(),
             budget_low: 1024,
             budget_medium: 8192,
+            pc_info: true,
         }
     }
 }
