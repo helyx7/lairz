@@ -2043,8 +2043,7 @@ impl App {
     pub fn refresh_stats(&mut self) {
         if self.stats_rx.is_none() {
             self.stats_recent = crate::usage::load(&crate::usage::month_of(crate::usage::now()));
-            let targets = self.models.iter().map(|m| crate::sampler::Target { port: m.port }).collect();
-            self.stats_rx = Some(crate::sampler::spawn(targets));
+            self.stats_rx = Some(crate::sampler::spawn());
         }
         let mut got = false;
         while let Some(snap) = self.stats_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
@@ -2111,8 +2110,11 @@ impl App {
     /// Start (or restart) model `i`'s unit with its current settings.
     pub fn start_unit(&mut self, i: usize, action: &str) -> bool {
         let Some(u) = self.models.get(i).and_then(|m| m.unit.clone()) else { return false };
+        // settings that can't reach the server: don't start it with old ones
         if let Err(e) = crate::server::sync(&self.models[i]) {
+            self.status = format!("{action} {u} stopped: {e}");
             self.toast(format!("✗ {e}"));
+            return false;
         }
         stats::unit_ctl(action, &u)
     }
@@ -2213,6 +2215,15 @@ mod tests {
         let mut a = App::bare(Config::default(), vec![m], vec![("".into(), false)]);
         a.enter_chat(0);
         a
+    }
+
+    #[test]
+    fn start_unit_stops_when_settings_cant_be_written() {
+        let mut a = app();
+        // a bad unit name makes server::sync fail before any systemctl call
+        a.models[0].unit = Some("../bad".into());
+        assert!(!a.start_unit(0, "start"));
+        assert!(a.toast.as_ref().is_some_and(|(m, _)| m.starts_with('✗')));
     }
 
     #[test]

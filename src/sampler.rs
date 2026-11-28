@@ -7,12 +7,6 @@ use std::process::Command;
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
-/// A model server to watch.
-#[derive(Clone)]
-pub struct Target {
-    pub port: u16,
-}
-
 #[derive(Clone, Debug, Default)]
 pub struct Cpu {
     pub model: String,
@@ -82,16 +76,18 @@ pub struct Snapshot {
     pub servers: HashMap<u16, Server>,
 }
 
-/// Start sampling `targets` every second. The first snapshot comes at once
-/// (rates need two samples, so they show from the second one).
-pub fn spawn(targets: Vec<Target>) -> Receiver<Snapshot> {
+/// Start sampling every second. Every running `llama … serve` is found
+/// again on each tick, so a server started on any port while the screen is
+/// open shows up at once. The first snapshot comes at once (rates need two
+/// samples).
+pub fn spawn() -> Receiver<Snapshot> {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
         let mut st = State::default();
         let tick = Duration::from_secs(1);
         let mut next = Instant::now();
         loop {
-            let snap = st.sample(&targets);
+            let snap = st.sample();
             if tx.send(snap).is_err() {
                 return; // stats screen closed
             }
@@ -117,10 +113,17 @@ struct State {
     /// port → (task id, decoded, prompt processed)
     slots: HashMap<u16, (i64, u64, u64)>,
     cpu_model: String,
+    /// per-process VRAM, refreshed every few ticks (it changes slowly and
+    /// costs an nvidia-smi run)
+    vram: HashMap<u32, u64>,
+    vram_age: u32,
 }
 
+/// Re-read per-process VRAM every this many ticks (or when a server appears).
+const VRAM_EVERY: u32 = 3;
+
 impl State {
-    fn sample(&mut self, targets: &[Target]) -> Snapshot {
+    fn sample(&mut self) -> Snapshot {
         let now = Instant::now();
         let dt = self.at.map(|t| now.duration_since(t).as_secs_f64()).filter(|d| *d > 0.05);
         self.at = Some(now);
@@ -158,19 +161,28 @@ impl State {
 
         // GPU + per-process VRAM
         let gpus = gpus();
-        let vram = gpu_apps();
 
         // servers
         let ticks_per_s = 100.0; // USER_HZ on Linux
         let uptime_s = std::fs::read_to_string("/proc/uptime").ok().and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok()).unwrap_or(0.0);
         let by_port = server_pids();
+        let new_pid = by_port.values().any(|p| !self.vram.contains_key(p));
+        if self.vram_age == 0 || new_pid {
+            self.vram = gpu_apps();
+            for p in by_port.values() {
+                self.vram.entry(*p).or_insert(0); // known, even without VRAM
+            }
+            self.vram_age = VRAM_EVERY;
+        }
+        self.vram_age -= 1;
+        self.slots.retain(|port, _| by_port.contains_key(port));
+        // all servers' /slots at once: one slow server doesn't delay the rest
+        let ports: Vec<u16> = by_port.keys().copied().collect();
+        let answers: HashMap<u16, Option<Vec<serde_json::Value>>> =
+            std::thread::scope(|s| ports.iter().map(|&p| (p, s.spawn(move || slots(p)))).collect::<Vec<_>>().into_iter().map(|(p, h)| (p, h.join().ok().flatten())).collect());
         let mut servers = HashMap::new();
         let mut seen = Vec::new();
-        for t in targets {
-            let Some(&pid) = by_port.get(&t.port) else {
-                self.slots.remove(&t.port);
-                continue;
-            };
+        for (&port, &pid) in &by_port {
             seen.push(pid);
             // unreadable (process exiting): no fake 0 that would spike next tick
             let times = proc_times(pid);
@@ -186,14 +198,14 @@ impl State {
                 (None, _) => 0.0,
             };
             let start = times.map(|t| t.1);
-            let activity = self.activity(t.port, dt);
+            let activity = self.activity(port, answers.get(&port).cloned().flatten(), dt);
             servers.insert(
-                t.port,
+                port,
                 Server {
-                    port: t.port,
+                    port,
                     pid,
                     ram: proc_rss(pid),
-                    vram: vram.get(&pid).copied().unwrap_or(0),
+                    vram: self.vram.get(&pid).copied().unwrap_or(0),
                     cpu: cpu_pct,
                     uptime: start.map_or(0, |st| (uptime_s - st as f64 / ticks_per_s).max(0.0) as u64),
                     activity,
@@ -206,8 +218,8 @@ impl State {
     }
 
     /// Live state from `/slots`: token rates from the counters' change.
-    fn activity(&mut self, port: u16, dt: Option<f64>) -> Activity {
-        let Some(slots) = slots(port) else {
+    fn activity(&mut self, port: u16, slots: Option<Vec<serde_json::Value>>, dt: Option<f64>) -> Activity {
+        let Some(slots) = slots else {
             // a missed tick: don't divide two ticks of tokens by one dt later
             self.slots.remove(&port);
             return Activity::Unknown;
@@ -340,11 +352,21 @@ fn server_pids() -> HashMap<u16, u32> {
     if let Ok(o) = out {
         for l in String::from_utf8_lossy(&o.stdout).lines() {
             if let Some((pid, port)) = parse_pgrep_line(l) {
-                m.insert(port, pid);
+                // a wrapper shell with the same words is not the server
+                let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+                if is_server_comm(comm.trim()) {
+                    m.insert(port, pid);
+                }
             }
         }
     }
     m
+}
+
+/// Process names of llama.cpp servers (llama, llama-bin, llama-server…),
+/// not shells or tools that only mention them.
+pub fn is_server_comm(comm: &str) -> bool {
+    comm.starts_with("llama")
 }
 
 /// "1739 /path/llama-bin serve … --port 8080 …" → (1739, 8080).
@@ -402,6 +424,8 @@ mod tests {
 
         assert_eq!(parse_pgrep_line("1739 /home/x/.local/bin/llama-bin serve -m a.gguf --port 8080 -t 8"), Some((1739, 8080)));
         assert_eq!(parse_pgrep_line("22 bash -c llama serve"), None);
+        assert!(is_server_comm("llama-bin") && is_server_comm("llama"));
+        assert!(!is_server_comm("bash") && !is_server_comm("start-qwen36-35"));
 
         // pid (comm with space) state … utime=14 stime=15 … starttime=22
         let st = "4242 (llama bin) S 1 2 3 4 5 6 7 8 9 10 500 70 0 0 20 0 30 0 12345 999";
