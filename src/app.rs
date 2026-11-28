@@ -567,6 +567,7 @@ impl App {
         let mut cfg = Config::load();
         // first start with profiles: the old setup becomes the "zoko57" profile
         cfg.profile = crate::profile::ensure(&cfg);
+        crate::profile::ensure_default(&cfg.profile);
         let mut app = App::bare(cfg, Vec::new(), Vec::new());
         app.load_profile();
         if app.cfg.update_check != "off" {
@@ -612,7 +613,7 @@ impl App {
     /// Re-read the profile list for the manager (keeps the cursor in range).
     pub fn refresh_profiles(&mut self) {
         self.prof_list = crate::profile::list();
-        let rows = self.prof_list.len() + usize::from(self.prof_list.len() < crate::profile::MAX);
+        let rows = self.prof_list.len() + usize::from(crate::profile::user_count(&self.prof_list) < crate::profile::MAX);
         self.prof_idx = self.prof_idx.min(rows.saturating_sub(1));
     }
 
