@@ -478,6 +478,12 @@ fn handle_chat_key(app: &mut App, k: KeyEvent) {
                     p.idx = (p.idx + 1) % n;
                 }
             }
+            KeyCode::Left | KeyCode::Right if app.picker.as_ref().is_some_and(|p| p.kind == app::PickKind::Effort) => {
+                app.effort_adjust(if code == KeyCode::Left { -1 } else { 1 });
+            }
+            KeyCode::Char(c @ '1'..='3') if app.picker.as_ref().is_some_and(|p| p.kind == app::PickKind::Effort) => {
+                app.effort_pick((c as u8 - b'0') as usize);
+            }
             KeyCode::Char(c) if c.is_ascii_digit() && !typing && app.picker.as_ref().is_some_and(|p| p.kind != app::PickKind::Skill) => {
                 // number keys pick directly
                 let i = (c as u8 - b'0') as usize;

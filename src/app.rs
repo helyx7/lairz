@@ -224,6 +224,8 @@ pub struct App {
     pub last_ctx: Option<u64>,
     /// the chat model's context window (from llama-server /props)
     pub ctx_size: Option<u64>,
+    /// token counts of the last finished answer (prompt, completion)
+    pub last_usage: Option<(u64, u64)>,
     /// picture waiting to go with the next message: (file name, data URL)
     pub pending_image: Option<(String, String)>,
     /// "not enough memory" popup before starting a server
@@ -320,6 +322,22 @@ pub enum PickKind {
     Skill,
 }
 
+/// Rows in the reasoning panel: effort, reasoning, low limit, medium limit.
+pub const EFFORT_ROWS: usize = 4;
+
+/// What the reasoning panel shows under its rows.
+pub struct ReasoningStats {
+    /// last answer: (thinking tokens ~, thinking ms, answer tokens)
+    pub last: Option<(u64, u64, u64)>,
+    pub budget: Option<u32>,
+    pub tps: Option<f64>,
+    /// (used, size)
+    pub ctx: Option<(u64, u64)>,
+    pub answers: usize,
+    pub think_total: u64,
+    pub think_ms_total: u64,
+}
+
 #[derive(Clone, Debug)]
 pub struct Picker {
     pub kind: PickKind,
@@ -328,32 +346,61 @@ pub struct Picker {
     pub input: String,
 }
 
-pub const EFFORTS: [(&str, &str); 3] = [
-    ("low", "think up to ~1k tokens"),
-    ("medium", "think up to ~8k tokens (default)"),
-    ("high", "no thinking limit"),
-];
+pub const EFFORTS: [&str; 3] = ["low", "medium", "high"];
 
-/// Thinking-token budget for an effort level (None = no limit).
-pub fn thinking_budget(effort: &str) -> Option<u32> {
-    match effort {
-        "low" => Some(1024),
-        "medium" => Some(8192),
+/// Thinking-budget steps for the low / medium limits.
+pub const BUDGET_STEPS: &[u32] = &[256, 512, 1024, 2048, 4096, 8192, 16384, 32768];
+
+/// Next budget step up (dir > 0) or down from `cur`.
+pub fn step_budget(cur: u32, dir: i32) -> u32 {
+    if dir > 0 {
+        BUDGET_STEPS.iter().copied().find(|&s| s > cur).unwrap_or(*BUDGET_STEPS.last().unwrap())
+    } else {
+        BUDGET_STEPS.iter().rev().copied().find(|&s| s < cur).unwrap_or(BUDGET_STEPS[0])
+    }
+}
+
+/// Thinking-token budget for the current effort level (None = no limit).
+pub fn thinking_budget(c: &Config) -> Option<u32> {
+    match c.effort.as_str() {
+        "low" => Some(c.budget_low),
+        "medium" => Some(c.budget_medium),
         _ => None,
+    }
+}
+
+/// "1024" → "1k", "8192" → "8k", "300" → "300".
+pub fn short_tokens(n: u64) -> String {
+    if n >= 1024 && n % 1024 == 0 {
+        format!("{}k", n / 1024)
+    } else if n >= 1000 {
+        format!("{:.1}k", n as f64 / 1000.0)
+    } else {
+        n.to_string()
+    }
+}
+
+/// What an effort level means with the current budgets.
+pub fn effort_desc(c: &Config, effort: &str) -> String {
+    match effort {
+        "low" => format!("think up to {} tokens", short_tokens(c.budget_low as u64)),
+        "medium" => format!("think up to {} tokens", short_tokens(c.budget_medium as u64)),
+        _ => "no thinking limit".into(),
     }
 }
 
 /// Reasoning settings → llama-server request fields: `reasoning` on/off sets
 /// the template's `enable_thinking` (auto = the server's default), `effort`
 /// caps the thinking tokens (`reasoning_budget_tokens`).
-pub fn add_reasoning(body: &mut serde_json::Value, reasoning: &str, effort: &str) {
+pub fn add_reasoning(body: &mut serde_json::Value, c: &Config) {
+    let reasoning = c.reasoning.as_str();
     match reasoning {
         "on" => body["chat_template_kwargs"] = serde_json::json!({"enable_thinking": true}),
         "off" => body["chat_template_kwargs"] = serde_json::json!({"enable_thinking": false}),
         _ => {}
     }
     if reasoning != "off" {
-        if let Some(b) = thinking_budget(effort) {
+        if let Some(b) = thinking_budget(c) {
             body["reasoning_budget_tokens"] = serde_json::json!(b);
         }
     }
@@ -445,7 +492,7 @@ pub const PLACEHOLDERS: &[&str] = &[
     "/clear to reset chat",
 ];
 
-pub const SETTINGS_FIELDS: usize = 9;
+pub const SETTINGS_FIELDS: usize = 11;
 
 /// A slash command: canonical name, aliases, argument hint, description.
 pub struct Command {
@@ -652,6 +699,7 @@ impl App {
             last_tps: None,
             last_ctx: None,
             ctx_size: None,
+            last_usage: None,
             pending_image: None,
             mem_ask: None,
             forget_ask: None,
@@ -702,6 +750,7 @@ impl App {
         self.last_tps = None;
         self.last_ctx = None;
         self.ctx_size = None;
+        self.last_usage = None;
         self.pending_image = None;
         self.active_skill = None;
         // start the server if it is down (loads while the user reads the logo)
@@ -772,7 +821,7 @@ impl App {
             "stream_options": {"include_usage": true},
             "temperature": self.cfg.temp,
         });
-        add_reasoning(&mut body, &self.cfg.reasoning, &self.cfg.effort);
+        add_reasoning(&mut body, &self.cfg);
         let body = body.to_string();
         let url = format!("http://127.0.0.1:{}/v1/chat/completions", model.port);
         self.rx = Some(stream::spawn(url, body));
@@ -891,8 +940,8 @@ impl App {
                     self.sys(format!("effort → {arg}"));
                 } else {
                     // no/invalid arg → effort picker
-                    let idx = EFFORTS.iter().position(|e| e.0 == self.cfg.effort).unwrap_or(1);
-                    self.open_picker(PickKind::Effort, idx);
+                    // no/invalid arg → reasoning panel (effort row selected)
+                    self.open_picker(PickKind::Effort, 0);
                 }
             }
             "/model" => {
@@ -1052,6 +1101,56 @@ impl App {
         }
     }
 
+    /// ◂ ▸ in the reasoning panel (`/effort`): change the selected row.
+    pub fn effort_adjust(&mut self, dir: i32) {
+        let row = self.picker.as_ref().map_or(0, |p| p.idx);
+        let c = &mut self.cfg;
+        match row {
+            0 => cycle(&mut c.effort, &EFFORTS, dir),
+            1 => cycle(&mut c.reasoning, &["on", "off", "auto"], dir),
+            2 => {
+                c.budget_low = step_budget(c.budget_low, dir);
+                c.budget_medium = c.budget_medium.max(c.budget_low); // low never above medium
+            }
+            _ => {
+                c.budget_medium = step_budget(c.budget_medium, dir);
+                c.budget_low = c.budget_low.min(c.budget_medium);
+            }
+        }
+        self.cfg.save();
+    }
+
+    /// 1 / 2 / 3 in the reasoning panel: pick the effort level directly.
+    pub fn effort_pick(&mut self, n: usize) {
+        if let Some(e) = n.checked_sub(1).and_then(|i| EFFORTS.get(i)) {
+            self.cfg.effort = e.to_string();
+            self.cfg.save();
+        }
+    }
+
+    /// Numbers for the reasoning panel's stats, from the chat so far.
+    pub fn reasoning_stats(&self) -> ReasoningStats {
+        let answers: Vec<&Msg> = self.msgs.iter().filter(|m| m.role == Role::Assistant && (!m.text.is_empty() || !m.thinking.is_empty())).collect();
+        let est = |s: &str| (s.chars().count() as u64).div_ceil(4);
+        let last = answers.last().map(|m| {
+            let think = est(&m.thinking);
+            let answer = match self.last_usage {
+                Some((_, c)) if !self.streaming => c.saturating_sub(think),
+                _ => est(&m.text),
+            };
+            (think, m.think_ms.unwrap_or(0) as u64, answer)
+        });
+        ReasoningStats {
+            last,
+            budget: thinking_budget(&self.cfg),
+            tps: self.last_tps,
+            ctx: self.last_ctx.zip(self.ctx_size),
+            answers: answers.len(),
+            think_total: answers.iter().map(|m| est(&m.thinking)).sum(),
+            think_ms_total: answers.iter().map(|m| m.think_ms.unwrap_or(0) as u64).sum(),
+        }
+    }
+
     pub fn open_picker(&mut self, kind: PickKind, idx: usize) {
         self.picker = Some(Picker { kind, idx, input: String::new() });
     }
@@ -1060,7 +1159,7 @@ impl App {
     pub fn picker_len(&self) -> usize {
         match self.picker.as_ref().map(|p| p.kind) {
             Some(PickKind::Model) => self.models.len(),
-            Some(PickKind::Effort) => EFFORTS.len(),
+            Some(PickKind::Effort) => EFFORT_ROWS,
             Some(PickKind::Profile) => self.prof_list.len() + 1, // + "manage profiles…"
             Some(PickKind::Skill) => self.skill_list.len() + 1, // "none" first
             _ => 0,
@@ -1081,9 +1180,8 @@ impl App {
                 }
             }
             PickKind::Effort => {
-                let e = EFFORTS[p.idx.min(2)].0;
-                self.cfg.effort = e.to_string();
-                self.cfg.save();
+                // values are saved as they change; ⏎ just closes
+                let e = self.cfg.effort.clone();
                 self.toast(format!("✓ effort {e}"));
             }
             PickKind::Profile => {
@@ -1423,6 +1521,7 @@ impl App {
         if let Some((p, c)) = self.usage_now {
             self.last_ctx = Some(p + c);
         }
+        self.last_usage = self.usage_now;
         if self.ctx_size.is_none() {
             self.ctx_size = self.models.get(self.chat_model).and_then(|m| server_ctx(m.port));
         }
@@ -1947,31 +2046,39 @@ impl App {
     /// Adjust the selected setting. dir = +1 / -1.
     pub fn settings_adjust(&mut self, dir: i32) {
         match self.settings_idx {
-            0 => cycle(&mut self.cfg.effort, &["low", "medium", "high"], dir),
+            0 => cycle(&mut self.cfg.effort, &EFFORTS, dir),
             1 => {
+                self.cfg.budget_low = step_budget(self.cfg.budget_low, dir);
+                self.cfg.budget_medium = self.cfg.budget_medium.max(self.cfg.budget_low);
+            }
+            2 => {
+                self.cfg.budget_medium = step_budget(self.cfg.budget_medium, dir);
+                self.cfg.budget_low = self.cfg.budget_low.min(self.cfg.budget_medium);
+            }
+            3 => {
                 let Some(i) = self.settings_model() else { return };
                 let m = &self.models[i];
                 let base = m.ctx.or_else(|| server_ctx(m.port).map(|c| c as u32)).unwrap_or(16384);
                 self.set_server_value(i, "ctx", crate::server::step_ctx(base, dir));
             }
-            2 => {
+            4 => {
                 let Some(i) = self.settings_model() else { return };
                 let cores = std::thread::available_parallelism().map_or(32, |n| n.get()) as i64;
                 let v = (self.models[i].threads.unwrap_or(8) as i64 + dir as i64).clamp(1, cores);
                 self.set_server_value(i, "threads", v as u32);
             }
-            3 => {
+            5 => {
                 let v = (self.cfg.temp + dir as f32 * 0.05).clamp(0.0, 2.0);
                 self.cfg.temp = (v * 100.0).round() / 100.0;
             }
-            4 => cycle(&mut self.cfg.reasoning, &["on", "off", "auto"], dir),
-            5 => {
+            6 => cycle(&mut self.cfg.reasoning, &["on", "off", "auto"], dir),
+            7 => {
                 let v = self.cfg.scroll_lines as i64 + dir as i64;
                 self.cfg.scroll_lines = v.clamp(1, 10) as u32;
             }
-            6 => cycle(&mut self.cfg.update_check, &["on", "off"], dir),
-            7 => cycle(&mut self.cfg.think_preview, &["mini", "medium", "off"], dir),
-            8 => {
+            8 => cycle(&mut self.cfg.update_check, &["on", "off"], dir),
+            9 => cycle(&mut self.cfg.think_preview, &["mini", "medium", "off"], dir),
+            10 => {
                 cycle(&mut self.cfg.art_size, &["compact", "large"], dir);
                 crate::art::set_compact(self.cfg.art_size != "large");
                 if let Some(p) = crate::profile::load(&self.cfg.profile) {
@@ -2029,20 +2136,68 @@ mod tests {
 
     #[test]
     fn reasoning_and_effort_reach_the_request() {
+        let c = |r: &str, e: &str| Config { reasoning: r.into(), effort: e.into(), ..Config::default() };
         let mut b = serde_json::json!({});
-        add_reasoning(&mut b, "auto", "low");
+        add_reasoning(&mut b, &c("auto", "low"));
         assert!(b.get("chat_template_kwargs").is_none());
         assert_eq!(b["reasoning_budget_tokens"], 1024);
 
         let mut b = serde_json::json!({});
-        add_reasoning(&mut b, "on", "high");
+        add_reasoning(&mut b, &c("on", "high"));
         assert_eq!(b["chat_template_kwargs"]["enable_thinking"], true);
         assert!(b.get("reasoning_budget_tokens").is_none()); // high = no limit
 
         let mut b = serde_json::json!({});
-        add_reasoning(&mut b, "off", "medium");
+        add_reasoning(&mut b, &c("off", "medium"));
         assert_eq!(b["chat_template_kwargs"]["enable_thinking"], false);
         assert!(b.get("reasoning_budget_tokens").is_none()); // no thinking, no budget
+    }
+
+    #[test]
+    fn reasoning_panel_rows_change_values() {
+        let mut a = app();
+        a.chat_command("/effort");
+        a.effort_adjust(1); // effort row: low? → next
+        let e = a.cfg.effort.clone();
+        a.effort_adjust(-1);
+        assert_ne!(a.cfg.effort, e);
+        a.picker.as_mut().unwrap().idx = 1;
+        a.cfg.reasoning = "auto".into();
+        a.effort_adjust(-1);
+        assert_eq!(a.cfg.reasoning, "off");
+        // low limit can't pass medium; medium can't drop under low
+        a.cfg.budget_low = 8192;
+        a.cfg.budget_medium = 8192;
+        a.picker.as_mut().unwrap().idx = 2;
+        a.effort_adjust(1);
+        assert_eq!((a.cfg.budget_low, a.cfg.budget_medium), (16384, 16384));
+        a.picker.as_mut().unwrap().idx = 3;
+        a.effort_adjust(-1);
+        assert_eq!((a.cfg.budget_low, a.cfg.budget_medium), (8192, 8192));
+        // budgets reach the request
+        a.cfg.reasoning = "auto".into();
+        a.cfg.effort = "low".into();
+        a.cfg.budget_low = 2048;
+        let mut b = serde_json::json!({});
+        add_reasoning(&mut b, &a.cfg);
+        assert_eq!(b["reasoning_budget_tokens"], 2048);
+    }
+
+    #[test]
+    fn reasoning_stats_from_the_chat() {
+        let mut a = app();
+        assert!(a.reasoning_stats().last.is_none());
+        let mut m = Msg::new(Role::Assistant, "x".repeat(40));
+        m.thinking = "y".repeat(400);
+        m.think_ms = Some(2500);
+        a.msgs.push(m);
+        a.last_usage = Some((100, 150));
+        let st = a.reasoning_stats();
+        assert_eq!(st.last, Some((100, 2500, 50)));
+        assert_eq!((st.answers, st.think_total, st.think_ms_total), (1, 100, 2500));
+        assert_eq!(short_tokens(1024), "1k");
+        assert_eq!(short_tokens(1500), "1.5k");
+        assert_eq!(short_tokens(300), "300");
     }
 
     #[test]
@@ -2286,8 +2441,10 @@ mod tests {
         let mut a = app();
         a.chat_command("/effort");
         assert_eq!(a.picker.as_ref().unwrap().kind, PickKind::Effort);
-        a.picker.as_mut().unwrap().idx = 2;
-        a.picker_choose();
+        a.effort_pick(3);
+        assert_eq!(a.cfg.effort, "high");
+        a.picker_choose(); // ⏎ closes, keeps the value
+        assert!(a.picker.is_none());
         assert_eq!(a.cfg.effort, "high");
         a.chat_command("/effort low"); // args still work
         assert_eq!(a.cfg.effort, "low");
