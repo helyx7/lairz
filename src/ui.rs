@@ -253,15 +253,60 @@ pub(crate) fn row_style(sel: bool) -> Style {
 const SIDE_W: u16 = 50;
 
 fn draw_menu(f: &mut Frame, area: Rect, app: &App) {
-    // wide window: list on the left, the selected row's details on the right
-    if area.width >= SIDE_W + 44 {
-        let left = Rect { width: SIDE_W, ..area };
-        let right = Rect { x: area.x + SIDE_W + 1, width: area.width - SIDE_W - 1, ..area };
-        draw_menu_list(f, left, app, true);
-        draw_side(f, right, menu_detail(app, right.width as usize));
-        return;
+    // wide window: list on the left, the selected row's details on the right;
+    // tall narrow one (sideways monitor): the same details under the list
+    match panel_layout(area, SIDE_W, menu_rows(app, true) as u16) {
+        Panel::Beside(left, right) => {
+            draw_menu_list(f, left, app, true);
+            draw_side(f, right, menu_detail(app, right.width as usize));
+        }
+        Panel::Below(top, below) => {
+            draw_menu_list(f, top, app, true);
+            draw_below(f, below, menu_detail(app, pad(below).width as usize));
+        }
+        Panel::Off => draw_menu_list(f, area, app, false),
     }
-    draw_menu_list(f, area, app, false);
+}
+
+/// Where a screen's detail panel goes.
+pub(crate) enum Panel {
+    /// wide window: list (left) and panel (right)
+    Beside(Rect, Rect),
+    /// narrow but tall window (e.g. a sideways monitor): list (top) and panel (under it)
+    Below(Rect, Rect),
+    /// no room for a panel
+    Off,
+}
+
+/// Rows a panel under the list needs at least: rule, title, a few facts, keys.
+const BELOW_MIN: u16 = 12;
+
+/// Pick the panel layout for `area`: beside a `left_w` wide list when the
+/// window is wide, else under a `list_h` rows list when it is tall enough.
+pub(crate) fn panel_layout(area: Rect, left_w: u16, list_h: u16) -> Panel {
+    if area.width >= left_w + 44 {
+        let left = Rect { width: left_w, ..area };
+        let right = Rect { x: area.x + left_w + 1, width: area.width - left_w - 1, ..area };
+        return Panel::Beside(left, right);
+    }
+    if area.width >= 30 && area.height >= list_h + BELOW_MIN {
+        let top = Rect { height: list_h, ..area };
+        let below = Rect { y: area.y + list_h, height: area.height - list_h, ..area };
+        return Panel::Below(top, below);
+    }
+    Panel::Off
+}
+
+/// Detail panel under the list: a gap, the same thin rule as the menu's,
+/// then the lines (cut at a word with "…" like `draw_side`).
+pub(crate) fn draw_below(f: &mut Frame, area: Rect, lines: Vec<Line<'static>>) {
+    let a = pad(area);
+    f.render_widget(Paragraph::new(vec![Line::from(""), rule_w(a.width as usize)]), a);
+    // the lines start one column left of the rule, so their text lines up
+    // with the list's titles (like in the panel beside the list)
+    let w = area.width.saturating_sub(1) as usize;
+    let lines: Vec<Line> = lines.into_iter().map(|l| fit_line(l, w)).collect();
+    f.render_widget(Paragraph::new(lines), Rect { y: area.y + 3, height: area.height.saturating_sub(3), ..area });
 }
 
 /// Detail panel: a thin rule on its left edge, then the lines (each one
@@ -669,7 +714,9 @@ fn setting_rows(app: &App) -> Vec<(&'static str, String, String)> {
 fn draw_settings(f: &mut Frame, area: Rect, app: &App) {
     let rows = setting_rows(app);
     // wide window: names + values on the left, the selected one explained on the right
-    let side = area.width >= SIDE_W + 44;
+    // (list rows with the group gaps: title, blank, fields, 2 gaps)
+    let panel = panel_layout(area, SIDE_W, rows.len() as u16 + 4);
+    let side = !matches!(panel, Panel::Off);
     let mut lines: Vec<Line> = vec![title("SETTINGS"), Line::from("")];
     for (i, (name, val, hint)) in rows.iter().enumerate() {
         let sel = app.settings_idx == i;
@@ -708,8 +755,11 @@ fn draw_settings(f: &mut Frame, area: Rect, app: &App) {
         f.render_widget(Paragraph::new(lines), a);
         return;
     }
-    let left = Rect { width: SIDE_W, ..area };
-    let right = Rect { x: area.x + SIDE_W + 1, width: area.width - SIDE_W - 1, ..area };
+    let (left, right, below) = match panel {
+        Panel::Beside(l, r) => (l, r, false),
+        Panel::Below(t, b) => (t, b, true),
+        Panel::Off => unreachable!(),
+    };
     f.render_widget(Paragraph::new(lines), pad(left));
     let (name, val, hint) = rows.get(app.settings_idx).cloned().unwrap_or_default();
     let (what, when) = setting_help(app.settings_idx);
@@ -734,7 +784,12 @@ fn draw_settings(f: &mut Frame, area: Rect, app: &App) {
         Span::styled("esc", Style::default().fg(WHITE).add_modifier(Modifier::BOLD)),
         Span::styled(" back", Style::default().fg(DIM)),
     ]));
-    draw_side(f, right, d);
+    if below {
+        d.remove(0); // `draw_below` already leaves a gap under its rule
+        draw_below(f, right, d);
+    } else {
+        draw_side(f, right, d);
+    }
 }
 
 /// (what it does, when it takes effect) for each settings row, in
@@ -917,11 +972,6 @@ fn draw_usage(f: &mut Frame, area: Rect, app: &App) {
     ];
     f.render_widget(Paragraph::new(head), outer[0]);
 
-    let cols = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Length(46), Constraint::Min(30)])
-        .split(outer[1]);
-
     // ---- left: big total + calendar ----
     let mut left: Vec<Line> = Vec::new();
     left.push(Line::from(""));
@@ -1000,6 +1050,24 @@ fn draw_usage(f: &mut Frame, area: Rect, app: &App) {
     }
     legend.push(Span::styled("more", Style::default().fg(DIM)));
     left.push(Line::from(legend));
+    // narrow but tall window (sideways monitor): the day + by-model column
+    // goes under the calendar instead of being squeezed beside it
+    let body = outer[1];
+    let stacked = body.width < 46 + 46 && body.height >= 50;
+    let cols: Vec<Rect> = if stacked {
+        let top = (left.len() as u16 + 1).min(body.height); // big total, summary, calendar, legend
+        vec![
+            Rect { height: top, ..body },
+            Rect { x: body.x + 2, y: body.y + top, width: body.width.saturating_sub(2), height: body.height - top },
+        ]
+    } else {
+        Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Length(46), Constraint::Min(30)])
+            .split(body)
+            .to_vec()
+    };
+
     f.render_widget(Paragraph::new(left), cols[0]);
 
     // ---- right: selected day + month by model ----
@@ -1076,6 +1144,7 @@ fn draw_usage(f: &mut Frame, area: Rect, app: &App) {
     right.push(Line::from(""));
     right.push(dim_line(&format!("history: {}", crate::app::tilde(&usage::dir()))));
     let right_rows = right.len() as u16;
+    let right: Vec<Line> = right.into_iter().map(|l| fit_line(l, rw)).collect();
     f.render_widget(Paragraph::new(right), cols[1]);
 
     // ---- bottom-right: the year's total, medium size ----
@@ -2516,6 +2585,27 @@ mod tests {
         assert_eq!(wrap("hello world foo", 11), vec!["hello world", "foo"]);
         assert_eq!(wrap("a\nb", 10), vec!["a", "b"]);
         assert_eq!(wrap("", 10), vec![""]);
+    }
+
+    #[test]
+    fn panel_goes_beside_below_or_off() {
+        use super::{panel_layout, Panel};
+        use ratatui::layout::Rect;
+        let r = |w, h| Rect { x: 0, y: 5, width: w, height: h };
+        // wide: beside, same split as before (list 50, rule column, panel)
+        match panel_layout(r(140, 30), 50, 12) {
+            Panel::Beside(l, p) => assert_eq!((l.width, p.x, p.width), (50, 51, 89)),
+            _ => panic!("wide window should put the panel beside"),
+        }
+        // sideways monitor: under the list, nothing overlaps or leaves the area
+        match panel_layout(r(60, 100), 50, 12) {
+            Panel::Below(t, b) => {
+                assert_eq!((t.height, b.y, b.y + b.height), (12, 17, 105));
+            }
+            _ => panic!("tall window should put the panel below"),
+        }
+        // narrow and short: no panel
+        assert!(matches!(panel_layout(r(60, 20), 50, 12), Panel::Off));
     }
 
     #[test]
