@@ -32,6 +32,10 @@ pub struct Config {
     pub think_preview: String,
     /// art next to the logo: compact (close to the logo height) | large
     pub art_size: String,
+    /// thinking-token limit for effort "low"
+    pub budget_low: u32,
+    /// thinking-token limit for effort "medium" ("high" = no limit)
+    pub budget_medium: u32,
 }
 
 impl Default for Config {
@@ -52,6 +56,8 @@ impl Default for Config {
             setup_done: false,
             think_preview: "mini".into(),
             art_size: "compact".into(),
+            budget_low: 1024,
+            budget_medium: 8192,
         }
     }
 }

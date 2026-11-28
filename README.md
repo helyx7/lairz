@@ -9,7 +9,7 @@
 </pre>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-1.10.2.0-ee2c2c">
+  <img alt="version" src="https://img.shields.io/badge/version-1.11.0.0-ee2c2c">
   <img alt="rust" src="https://img.shields.io/badge/rust-%E2%89%A51.88-ee2c2c?logo=rust&logoColor=white">
   <img alt="tui" src="https://img.shields.io/badge/TUI-ratatui-8c1818">
   <img alt="platform" src="https://img.shields.io/badge/linux-CachyOS%20%C2%B7%20Arch%20%C2%B7%20Fedora%20%C2%B7%20Debian%20%C2%B7%20NixOS-111111?logo=linux&logoColor=white">
@@ -42,7 +42,7 @@ What a fresh install looks like (default LAIRZ profile, Blood theme, skull; the 
   ████  █  █  ███  █  █  ████     ████▄▄▄▄████
   ▀▀▀▀  ▀  ▀  ▀▀▀  ▀  ▀  ▀▀▀▀     ████████████
                                    ▀▀ ▀▀ ▀▀ ▀▀
-  LAIRZ  ·  local AI model manager  ·  v1.10.2.0
+  LAIRZ  ·  local AI model manager  ·  v1.11.0.0
 
    ▌ 1 ○ Example 8B (edit me)        missing   :8080 llama.cpp
 
@@ -165,7 +165,7 @@ Add one `[[model]]` block per model (each with its own port). Keys `1`-`9` open 
 
 `ctx` and `threads` (also set in settings → *context* / *threads*, for the highlighted model) reach the server through a small systemd drop-in, `~/.config/systemd/user/<unit>.d/lairz.conf`, which adds `-c`/`-t` to the unit's own command. Restart the server (`R`) to use new values. Left out = the server's own values. A start script must pass its arguments on (`"$@"`).
 
-**Reasoning settings** go with every message: *reasoning* `on`/`off` switches the model's thinking (`auto` = the server's default), *effort* caps the thinking tokens (`low` ~1k, `medium` ~8k, `high` no limit).
+**Reasoning settings** go with every message: *reasoning* `on`/`off` switches the model's thinking (`auto` = the server's default), *effort* caps the thinking tokens (`low` 1k, `medium` 8k, `high` no limit; change the limits in settings or in `/effort`).
 
 ## Using LairZ
 
@@ -216,7 +216,7 @@ Each model shows `●` when its server is up (`○` down), its size and port. `�
 | `/image <file>` (`/img`) | attach a picture to the next message (vision models) |
 | `/status` | model, server, settings |
 | `/settings` | settings popup |
-| `/effort [low\|medium\|high]` | thinking budget: ~1k · ~8k · no limit (no arg: picker) |
+| `/effort [low\|medium\|high]` | thinking budget (no arg: reasoning panel — effort, thinking on/off, the low/medium limits, and stats of the last answer and the chat) |
 | `/profile [n\|name]` | switch profile (no arg: picker) |
 | `/keys` | all keys |
 | `/exit` (`/quit`) | back to the menu |

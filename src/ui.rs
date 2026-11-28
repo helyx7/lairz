@@ -267,7 +267,9 @@ fn setting_rows(app: &App) -> Vec<(&'static str, String, String)> {
         None => ("-".into(), "-".into()),
     };
     vec![
-        ("effort", c.effort.clone(), "thinking: ~1k · ~8k · no limit".into()),
+        ("effort", c.effort.clone(), crate::app::effort_desc(c, &c.effort)),
+        ("low limit", crate::app::short_tokens(c.budget_low as u64), "thinking tokens for low".into()),
+        ("medium limit", crate::app::short_tokens(c.budget_medium as u64), "thinking tokens for medium".into()),
         ("context", ctx, format!("tokens · {short}")),
         ("threads", thr, format!("CPU threads · {short}")),
         ("temperature", format!("{:.2}", c.temp), String::new()),
@@ -750,14 +752,14 @@ pub(crate) fn blur(f: &mut Frame, area: Rect) {
 
 /// Centered picker for commands used without an argument.
 fn draw_picker(f: &mut Frame, area: Rect, app: &App) {
-    use crate::app::{PickKind, EFFORTS};
+    use crate::app::{effort_desc, short_tokens, PickKind};
     let Some(p) = &app.picker else { return };
     blur(f, area);
     let sel_row = |on: bool| if on { " ▌ " } else { "   " };
     let mut lines: Vec<Line> = vec![Line::from("")];
     let title = match p.kind {
         PickKind::Model => " MODEL ",
-        PickKind::Effort => " EFFORT ",
+        PickKind::Effort => " REASONING ",
         PickKind::Profile => " PROFILE ",
         PickKind::Export => " EXPORT ",
         PickKind::Skill => " SKILLS ",
@@ -781,17 +783,64 @@ fn draw_picker(f: &mut Frame, area: Rect, app: &App) {
             lines.push(Line::from(Span::styled("   ↑↓ / 1-9 pick · ⏎ switch (new chat) · esc close", Style::default().fg(DIM))));
         }
         PickKind::Effort => {
-            for (i, (e, d)) in EFFORTS.iter().enumerate() {
+            let c = &app.cfg;
+            let rows = [
+                ("effort", c.effort.clone(), effort_desc(c, &c.effort)),
+                ("reasoning", c.reasoning.clone(), match c.reasoning.as_str() {
+                    "on" => "model always thinks".to_string(),
+                    "off" => "no thinking, fast answers".to_string(),
+                    _ => "the server's default".to_string(),
+                }),
+                ("low limit", short_tokens(c.budget_low as u64), "thinking tokens for low".to_string()),
+                ("medium limit", short_tokens(c.budget_medium as u64), "thinking tokens for medium".to_string()),
+            ];
+            for (i, (name, val, hint)) in rows.iter().enumerate() {
                 let on = i == p.idx;
                 lines.push(Line::from(vec![
                     Span::styled(sel_row(on), Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
-                    Span::styled(format!("{:<8}", e), row_style(on)),
-                    Span::styled(d.to_string(), Style::default().fg(DIM)),
-                    Span::styled(if *e == app.cfg.effort { "   current" } else { "" }, Style::default().fg(th().dim)),
+                    Span::styled(format!("{:<13}", name), row_style(on)),
+                    Span::styled("◂ ", Style::default().fg(th().dim)),
+                    Span::styled(format!("{:^8}", val), Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
+                    Span::styled(" ▸", Style::default().fg(th().dim)),
+                    Span::styled(format!("  {hint}"), Style::default().fg(DIM)),
                 ]));
             }
+            // stats under the choices
+            let st = app.reasoning_stats();
+            let stat = |k: &str, v: String| {
+                Line::from(vec![
+                    Span::styled(format!("     {:<11}", k), Style::default().fg(th().dim)),
+                    Span::styled(v, Style::default().fg(FG)),
+                ])
+            };
+            let secs = |ms: u64| format!("{:.1}s", ms as f64 / 1000.0);
             lines.push(Line::from(""));
-            lines.push(Line::from(Span::styled("   ↑↓ pick · ⏎ set · esc close", Style::default().fg(DIM))));
+            lines.push(Line::from(Span::styled("   ─ last answer ─────────────────────────────────", Style::default().fg(th().dim))));
+            match st.last {
+                Some((think, ms, answer)) => {
+                    let mut t = if think == 0 { "none".to_string() } else { format!("~{} tokens · {}", short_tokens(think), secs(ms)) };
+                    if let Some(b) = st.budget {
+                        if think > 0 && think * 10 >= b as u64 * 9 {
+                            t.push_str(&format!("  (hit the {} limit)", short_tokens(b as u64)));
+                        }
+                    }
+                    lines.push(stat("thinking", t));
+                    let speed = st.tps.map_or(String::new(), |s| format!(" · {s:.1} t/s"));
+                    lines.push(stat("answer", format!("{} tokens{speed}", short_tokens(answer))));
+                    if let Some((used, size)) = st.ctx {
+                        let pct = if size > 0 { used * 100 / size } else { 0 };
+                        lines.push(stat("context", format!("{} / {} ({pct} %)", short_tokens(used), short_tokens(size))));
+                    }
+                }
+                None => lines.push(stat("", "no answer yet in this chat".into())),
+            }
+            lines.push(Line::from(Span::styled("   ─ this chat ───────────────────────────────────", Style::default().fg(th().dim))));
+            lines.push(stat(
+                "answers",
+                format!("{} · thinking ~{} tokens · {}", st.answers, short_tokens(st.think_total), secs(st.think_ms_total)),
+            ));
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled("   ↑↓ row · ◂▸ change · 1-3 effort · ⏎/esc close", Style::default().fg(DIM))));
         }
         PickKind::Profile => {
             for (i, (slug, pr)) in app.prof_list.iter().enumerate() {
