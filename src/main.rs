@@ -12,6 +12,7 @@ mod memory;
 mod model;
 mod paths;
 mod profile;
+mod server;
 mod setup;
 mod skills;
 mod stats;
@@ -674,11 +675,9 @@ fn run_backend(term: &mut Term, app: &mut App, idx: usize) -> io::Result<()> {
         match m.backend {
             Backend::LlamaCpp => {
                 // reuse the model's server; start it if down (no double VRAM load)
-                if let Some(u) = &m.unit {
-                    if !app.running.get(idx).copied().unwrap_or(false) {
-                        println!("\n\x1b[2m  starting {} server…\x1b[0m", m.label);
-                        stats::unit_ctl("start", u);
-                    }
+                if m.unit.is_some() && !app.running.get(idx).copied().unwrap_or(false) {
+                    println!("\n\x1b[2m  starting {} server…\x1b[0m", m.label);
+                    app.start_unit(idx, "start");
                 }
                 let _ = chat::run_http(&m, &app.cfg, &app.look.logo);
             }

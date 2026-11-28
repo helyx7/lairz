@@ -329,10 +329,35 @@ pub struct Picker {
 }
 
 pub const EFFORTS: [(&str, &str); 3] = [
-    ("low", "fast, short reasoning"),
-    ("medium", "balanced (default)"),
-    ("high", "think longer, best answers"),
+    ("low", "think up to ~1k tokens"),
+    ("medium", "think up to ~8k tokens (default)"),
+    ("high", "no thinking limit"),
 ];
+
+/// Thinking-token budget for an effort level (None = no limit).
+pub fn thinking_budget(effort: &str) -> Option<u32> {
+    match effort {
+        "low" => Some(1024),
+        "medium" => Some(8192),
+        _ => None,
+    }
+}
+
+/// Reasoning settings → llama-server request fields: `reasoning` on/off sets
+/// the template's `enable_thinking` (auto = the server's default), `effort`
+/// caps the thinking tokens (`reasoning_budget_tokens`).
+pub fn add_reasoning(body: &mut serde_json::Value, reasoning: &str, effort: &str) {
+    match reasoning {
+        "on" => body["chat_template_kwargs"] = serde_json::json!({"enable_thinking": true}),
+        "off" => body["chat_template_kwargs"] = serde_json::json!({"enable_thinking": false}),
+        _ => {}
+    }
+    if reasoning != "off" {
+        if let Some(b) = thinking_budget(effort) {
+            body["reasoning_budget_tokens"] = serde_json::json!(b);
+        }
+    }
+}
 
 /// System note sent with every request made in plan mode.
 pub const PLAN_NOTE: &str = "You are in PLAN mode. Think the request through, then answer with a clear, \
@@ -420,7 +445,7 @@ pub const PLACEHOLDERS: &[&str] = &[
     "/clear to reset chat",
 ];
 
-pub const SETTINGS_FIELDS: usize = 10;
+pub const SETTINGS_FIELDS: usize = 9;
 
 /// A slash command: canonical name, aliases, argument hint, description.
 pub struct Command {
@@ -680,11 +705,8 @@ impl App {
         self.pending_image = None;
         self.active_skill = None;
         // start the server if it is down (loads while the user reads the logo)
-        let m = &self.models[idx];
-        if let Some(u) = &m.unit {
-            if !self.running.get(idx).copied().unwrap_or(false) {
-                stats::unit_ctl("start", u);
-            }
+        if self.models[idx].unit.is_some() && !self.running.get(idx).copied().unwrap_or(false) {
+            self.start_unit(idx, "start");
         }
         self.msgs.push(Msg::new(Role::System, String::new())); // welcome marker; renderer shows the logo
         self.screen = Screen::Chat;
@@ -743,14 +765,15 @@ impl App {
         let chars = |c: &serde_json::Value| c.as_str().or_else(|| c[0]["text"].as_str()).map_or(0, |c| c.chars().count());
         self.req_chars = arr.iter().map(|m| chars(&m["content"])).sum();
         let model = &self.models[self.chat_model];
-        let body = serde_json::json!({
+        let mut body = serde_json::json!({
             "model": model.name,
             "messages": arr,
             "stream": true,
             "stream_options": {"include_usage": true},
             "temperature": self.cfg.temp,
-        })
-        .to_string();
+        });
+        add_reasoning(&mut body, &self.cfg.reasoning, &self.cfg.effort);
+        let body = body.to_string();
         let url = format!("http://127.0.0.1:{}/v1/chat/completions", model.port);
         self.rx = Some(stream::spawn(url, body));
         self.streaming = true;
@@ -975,16 +998,17 @@ impl App {
                 let up = self.running.get(self.chat_model).copied().unwrap_or(false);
                 let turns = self.msgs.iter().filter(|x| x.role == Role::User).count();
                 let t = format!(
-                    "model: {} ({}, :{}, server {})\nchat: {} messages sent\nsettings: effort {} · temp {:.2} · ctx {} · threads {}\nlairz v{}",
+                    "model: {} ({}, :{}, server {})\nchat: {} messages sent\nsettings: effort {} · reasoning {} · temp {:.2} · ctx {} · threads {}\nlairz v{}",
                     m.label,
                     m.backend.tag(),
                     m.port,
                     if up { "up" } else { "down" },
                     turns,
                     self.cfg.effort,
+                    self.cfg.reasoning,
                     self.cfg.temp,
-                    self.cfg.ctx,
-                    self.cfg.threads,
+                    m.ctx.map_or("server".to_string(), |c| c.to_string()),
+                    m.threads.map_or("server".to_string(), |t| t.to_string()),
                     crate::version()
                 );
                 self.sys(t);
@@ -1633,20 +1657,16 @@ impl App {
         if action == "start" && self.ask_memory(self.menu_idx, false) {
             return;
         }
-        let m = &self.models[self.menu_idx];
-        match &m.unit {
+        let i = self.menu_idx;
+        let label = self.models[i].label.clone();
+        match self.models[i].unit.clone() {
             Some(u) => {
-                let label = m.label.clone();
-                let u = u.clone();
-                if stats::unit_ctl(action, &u) {
-                    self.status = format!("{action} {label} ✓");
-                } else {
-                    self.status = format!("{action} {label} failed");
-                }
+                let ok = if action == "stop" { stats::unit_ctl("stop", &u) } else { self.start_unit(i, action) };
+                self.status = format!("{action} {label} {}", if ok { "✓" } else { "failed" });
                 self.refresh_running();
             }
             None => {
-                self.status = format!("{}: no server unit", m.label);
+                self.status = format!("{label}: no server unit");
             }
         }
     }
@@ -1694,9 +1714,9 @@ impl App {
         }
         if a.chat {
             self.enter_chat(a.idx);
-        } else if let Some(u) = self.models[a.idx].unit.clone() {
+        } else if self.models[a.idx].unit.is_some() {
             let label = self.models[a.idx].label.clone();
-            self.status = if stats::unit_ctl("start", &u) { format!("start {label} ✓") } else { format!("start {label} failed") };
+            self.status = if self.start_unit(a.idx, "start") { format!("start {label} ✓") } else { format!("start {label} failed") };
             self.refresh_running();
         }
     }
@@ -1872,6 +1892,51 @@ impl App {
         self.refresh_running();
     }
 
+    /// The model whose server settings (context, threads) the settings page
+    /// shows: the chat's model, else the highlighted menu row, else the last
+    /// one launched.
+    pub fn settings_model(&self) -> Option<usize> {
+        if self.models.is_empty() {
+            return None;
+        }
+        if self.screen == Screen::Chat {
+            return Some(self.chat_model.min(self.models.len() - 1));
+        }
+        if self.menu_idx < self.models.len() {
+            return Some(self.menu_idx);
+        }
+        Some(self.models.iter().position(|m| m.name == self.cfg.last_model).unwrap_or(0))
+    }
+
+    /// Save a server setting (`ctx` or `threads`) for model `i` in the
+    /// profile's models.toml and refresh its systemd drop-in.
+    fn set_server_value(&mut self, i: usize, key: &str, v: u32) {
+        let path = crate::profile::models_path(&self.cfg.profile);
+        if let Err(e) = crate::model::set_field(&path, &self.models[i].name, key, Some(v)) {
+            self.toast(format!("✗ not saved: {e}"));
+            return;
+        }
+        match key {
+            "ctx" => self.models[i].ctx = Some(v),
+            _ => self.models[i].threads = Some(v),
+        }
+        let running = self.running.get(i).copied().unwrap_or(false);
+        match crate::server::sync(&self.models[i]) {
+            Ok(true) if running => self.toast("✓ saved · restart the server to use it (R in the menu)"),
+            Ok(_) => {}
+            Err(e) => self.toast(format!("✗ server not updated: {e}")),
+        }
+    }
+
+    /// Start (or restart) model `i`'s unit with its current settings.
+    pub fn start_unit(&mut self, i: usize, action: &str) -> bool {
+        let Some(u) = self.models.get(i).and_then(|m| m.unit.clone()) else { return false };
+        if let Err(e) = crate::server::sync(&self.models[i]) {
+            self.toast(format!("✗ {e}"));
+        }
+        stats::unit_ctl(action, &u)
+    }
+
     pub fn settings_down(&mut self) {
         self.settings_idx = (self.settings_idx + 1) % SETTINGS_FIELDS;
     }
@@ -1884,27 +1949,29 @@ impl App {
         match self.settings_idx {
             0 => cycle(&mut self.cfg.effort, &["low", "medium", "high"], dir),
             1 => {
-                let step = 2048i64;
-                let v = self.cfg.ctx as i64 + dir as i64 * step;
-                self.cfg.ctx = v.clamp(2048, 131072) as u32;
+                let Some(i) = self.settings_model() else { return };
+                let m = &self.models[i];
+                let base = m.ctx.or_else(|| server_ctx(m.port).map(|c| c as u32)).unwrap_or(16384);
+                self.set_server_value(i, "ctx", crate::server::step_ctx(base, dir));
             }
             2 => {
-                let v = self.cfg.threads as i64 + dir as i64;
-                self.cfg.threads = v.clamp(1, 32) as u32;
+                let Some(i) = self.settings_model() else { return };
+                let cores = std::thread::available_parallelism().map_or(32, |n| n.get()) as i64;
+                let v = (self.models[i].threads.unwrap_or(8) as i64 + dir as i64).clamp(1, cores);
+                self.set_server_value(i, "threads", v as u32);
             }
             3 => {
                 let v = (self.cfg.temp + dir as f32 * 0.05).clamp(0.0, 2.0);
                 self.cfg.temp = (v * 100.0).round() / 100.0;
             }
             4 => cycle(&mut self.cfg.reasoning, &["on", "off", "auto"], dir),
-            5 => cycle(&mut self.cfg.color, &["on", "off", "auto"], dir),
-            6 => {
+            5 => {
                 let v = self.cfg.scroll_lines as i64 + dir as i64;
                 self.cfg.scroll_lines = v.clamp(1, 10) as u32;
             }
-            7 => cycle(&mut self.cfg.update_check, &["on", "off"], dir),
-            8 => cycle(&mut self.cfg.think_preview, &["mini", "medium", "off"], dir),
-            9 => {
+            6 => cycle(&mut self.cfg.update_check, &["on", "off"], dir),
+            7 => cycle(&mut self.cfg.think_preview, &["mini", "medium", "off"], dir),
+            8 => {
                 cycle(&mut self.cfg.art_size, &["compact", "large"], dir);
                 crate::art::set_compact(self.cfg.art_size != "large");
                 if let Some(p) = crate::profile::load(&self.cfg.profile) {
@@ -1950,13 +2017,43 @@ mod tests {
             path: "/nonexistent".into(),
             mmproj: None,
             port: 1, // nothing listens: a send fails fast
-            threads: 1,
+            ctx: None,
+            threads: Some(1),
             unit: None,
             note: None,
         };
         let mut a = App::bare(Config::default(), vec![m], vec![("".into(), false)]);
         a.enter_chat(0);
         a
+    }
+
+    #[test]
+    fn reasoning_and_effort_reach_the_request() {
+        let mut b = serde_json::json!({});
+        add_reasoning(&mut b, "auto", "low");
+        assert!(b.get("chat_template_kwargs").is_none());
+        assert_eq!(b["reasoning_budget_tokens"], 1024);
+
+        let mut b = serde_json::json!({});
+        add_reasoning(&mut b, "on", "high");
+        assert_eq!(b["chat_template_kwargs"]["enable_thinking"], true);
+        assert!(b.get("reasoning_budget_tokens").is_none()); // high = no limit
+
+        let mut b = serde_json::json!({});
+        add_reasoning(&mut b, "off", "medium");
+        assert_eq!(b["chat_template_kwargs"]["enable_thinking"], false);
+        assert!(b.get("reasoning_budget_tokens").is_none()); // no thinking, no budget
+    }
+
+    #[test]
+    fn settings_model_follows_chat_and_menu() {
+        let mut a = app();
+        assert_eq!(a.settings_model(), Some(0)); // in chat
+        a.screen = Screen::Menu;
+        a.menu_idx = 5; // the Settings row, not a model
+        assert_eq!(a.settings_model(), Some(0));
+        a.models.clear();
+        assert_eq!(a.settings_model(), None);
     }
 
     fn turn(a: &mut App, q: &str, ans: &str) {
