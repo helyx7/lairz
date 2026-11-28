@@ -12,6 +12,7 @@ mod memory;
 mod model;
 mod paths;
 mod profile;
+mod sampler;
 mod server;
 mod setup;
 mod skills;
@@ -219,6 +220,13 @@ fn run(term: &mut Term, app: &mut App) -> io::Result<()> {
             app.drain_stream();
         }
 
+        // stats: take the sampler's snapshots; stop it on other screens
+        if app.screen == Screen::Stats {
+            app.refresh_stats();
+        } else {
+            app.stop_stats();
+        }
+
         // short poll while streaming (smooth tokens) or a toast is up (expiry)
         let timeout = if app.ghost_alive() {
             16 // delete fade-out: ~60 fps
@@ -228,6 +236,8 @@ fn run(term: &mut Term, app: &mut App) -> io::Result<()> {
             16 // toast sliding: ~60 fps
         } else if app.toast.is_some() {
             100
+        } else if app.screen == Screen::Stats {
+            200 // pick up each 1 s snapshot quickly
         } else if matches!(app.screen, Screen::Chat | Screen::Wizard) {
             (app::BLINK_MS as u64) / 2 // cursor blink
         } else {
@@ -304,7 +314,6 @@ fn run(term: &mut Term, app: &mut App) -> io::Result<()> {
             }
         } else {
             match app.screen {
-                Screen::Stats => app.refresh_stats(),
                 Screen::Menu => app.refresh_running(),
                 _ => {}
             }

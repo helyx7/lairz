@@ -447,7 +447,8 @@ fn draw_load_chart(f: &mut Frame, area: Rect, app: &App) {
         .graph_type(GraphType::Line)
         .style(Style::default().fg(cpu_col))
         .data(&cpu)];
-    let gpu_name = if app.stats.as_ref().is_some_and(|s| s.gpus.is_empty()) { "GPU n/a".to_string() } else { format!("GPU {}", last(&app.gpu_hist)) };
+    let gpu_label = if app.stats.as_ref().is_some_and(|s| s.gpus.is_empty()) { "GPU n/a".to_string() } else { format!("GPU {}", last(&app.gpu_hist)) };
+    let gpu_name = gpu_label.clone();
     sets.push(
         Dataset::default()
             .name(gpu_name)
@@ -460,14 +461,20 @@ fn draw_load_chart(f: &mut Frame, area: Rect, app: &App) {
     let chart = Chart::new(sets)
         .block(
             Block::default()
-                .title(Span::styled(" load · last 2 min ", Style::default().fg(th().accent).add_modifier(Modifier::BOLD)))
+                // legend in the title, so it never covers the curves
+                .title(Line::from(vec![
+                    Span::styled(" load · last 2 min ", Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
+                    Span::styled(" ━ ", Style::default().fg(cpu_col)),
+                    Span::styled(format!("CPU {} ", last(&app.cpu_hist)), Style::default().fg(FG)),
+                    Span::styled(" ━ ", Style::default().fg(gpu_col)),
+                    Span::styled(format!("{gpu_label} "), Style::default().fg(FG)),
+                ]))
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(th().rule)),
         )
         .x_axis(Axis::default().bounds([0.0, n]).style(axis_style).labels(vec![Span::raw("-2m"), Span::raw("-1m"), Span::raw("now")]))
         .y_axis(Axis::default().bounds([0.0, 100.0]).style(axis_style).labels(vec![Span::raw("0%"), Span::raw("50%"), Span::raw("100%")]))
-        .legend_position(Some(ratatui::widgets::LegendPosition::TopLeft))
-        .hidden_legend_constraints((Constraint::Ratio(1, 2), Constraint::Ratio(1, 2)));
+        .legend_position(None);
     f.render_widget(chart, area);
 }
 
@@ -580,6 +587,31 @@ fn draw_usage(f: &mut Frame, area: Rect, app: &App) {
         format!("  tokens in {}  ·  {answers} answers", usage::MONTH_NAMES[(usage::ym(&month).1 as usize).clamp(1, 12) - 1]),
         Style::default().fg(DIM),
     )));
+    // where the tokens went, and how the month was used
+    let (mp, mc) = app.usage_cache.iter().filter(|e| filter.is_none_or(|m| e.model == m)).fold((0u64, 0u64), |a, e| (a.0 + e.prompt, a.1 + e.completion));
+    if mp + mc > 0 {
+        let split = 24usize;
+        let pw = ((mp as f64 / (mp + mc) as f64) * split as f64).round() as usize;
+        left.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled("█".repeat(pw), Style::default().fg(crate::theme::rgb(th().top))),
+            Span::styled("█".repeat(split - pw), Style::default().fg(Color::Rgb(110, 200, 255))),
+        ]));
+        left.push(Line::from(vec![
+            Span::styled("  ■ ", Style::default().fg(crate::theme::rgb(th().top))),
+            Span::styled(format!("prompt {}", short(mp)), Style::default().fg(FG)),
+            Span::styled("   ■ ", Style::default().fg(Color::Rgb(110, 200, 255))),
+            Span::styled(format!("answers {}", short(mc)), Style::default().fg(FG)),
+        ]));
+    }
+    let (days_used, per_day, busiest) = usage::month_summary(&data);
+    if days_used > 0 {
+        let mut t = format!("  {days_used} day{} used  ·  {} / day", if days_used == 1 { "" } else { "s" }, short(per_day));
+        if let Some((d, v)) = busiest {
+            t.push_str(&format!("  ·  top {} {d} ({})", &WEEKDAYS[weekday(&month, d) as usize][..3], short(v)));
+        }
+        left.push(dim_line(&t));
+    }
     if app.usage_cache.iter().any(|e| e.est) {
         left.push(dim_line("  ≈ some answers estimated (server sent no counts)"));
     }
@@ -674,18 +706,24 @@ fn draw_usage(f: &mut Frame, area: Rect, app: &App) {
             Span::styled(format!("{name:<nw$}"), row_style(on)),
             Span::styled(format!(" {:>7}  {n} ans{}", short(p + c), if *est { " ≈" } else { "" }), Style::default().fg(if on { FG } else { DIM })),
         ]));
-        // speed + context of that model this month (when the server told us)
-        let (tps, used, ctx) = usage::speed_ctx(&app.usage_cache, m);
-        if tps > 0.0 || used > 0 {
-            let mut t = String::from("    ");
-            if tps > 0.0 {
-                t.push_str(&format!("{tps:.1} t/s avg"));
-            }
-            if used > 0 {
-                let of = if ctx > 0 { format!(" / {}", short(ctx)) } else { String::new() };
-                t.push_str(&format!("{}ctx up to {}{of}", if tps > 0.0 { "  ·  " } else { "" }, short(used)));
-            }
-            right.push(Line::from(Span::styled(t, Style::default().fg(DIM))));
+        // speeds + context of that model this month (when the server told us)
+        let (tps, pp, used, ctx) = usage::speed_ctx(&app.usage_cache, m);
+        let mut parts: Vec<String> = Vec::new();
+        if tps > 0.0 {
+            parts.push(format!("write {}", rate(tps)));
+        }
+        if pp > 0.0 {
+            parts.push(format!("read {}", rate(pp)));
+        }
+        if used > 0 {
+            let of = if ctx > 0 { format!(" / {}", short(ctx)) } else { String::new() };
+            parts.push(format!("ctx ≤ {}{of}", short(used)));
+        }
+        if *n > 0 && rw >= 60 {
+            parts.push(format!("{} per answer", short(c / *n as u64)));
+        }
+        if !parts.is_empty() {
+            right.push(Line::from(Span::styled(format!("    {}", parts.join("  ·  ")), Style::default().fg(DIM))));
         }
     }
     right.push(Line::from(""));
@@ -727,59 +765,192 @@ fn draw_stats(f: &mut Frame, area: Rect, app: &App) {
         .split(area);
     f.render_widget(Paragraph::new(vec![stats_tabs(app), Line::from("")]), parts[0]);
     draw_load_chart(f, pad(parts[1]), app);
-    let area = parts[2];
+    let area = pad(parts[2]);
+    let w = area.width as usize;
+    let Some(s) = &app.stats else {
+        f.render_widget(Paragraph::new(vec![Line::from(""), dim_line("    reading the system…")]), area);
+        return;
+    };
+    let key = |t: &str| Span::styled(format!("  {t:<8}"), Style::default().fg(th().dim).add_modifier(Modifier::BOLD));
+    let val = |t: String| Span::styled(t, Style::default().fg(FG));
+    let dim = |t: String| Span::styled(t, Style::default().fg(DIM));
+    let gap = || Span::raw("    ");
+    let indent = || Span::raw("          ");
+    let bar_w = if w >= 110 { 24 } else { 14 };
+    let pct_bar = |v: f64| bar(v / 100.0, bar_w);
+    let temp = |t: Option<f64>| t.map_or(String::new(), |t| format!("{t:.0}°C"));
     let mut lines: Vec<Line> = vec![Line::from("")];
-    if let Some(s) = &app.stats {
-        lines.push(section("GPU"));
-        if s.gpus.is_empty() {
-            lines.push(dim_line("    no NVIDIA GPU"));
-        }
-        for g in &s.gpus {
-            lines.push(Line::from(Span::styled(
-                format!("    {}", g.name),
-                Style::default().fg(FG),
-            )));
-            let used: f64 = g.mem_used.parse().unwrap_or(0.0);
-            let total: f64 = g.mem_total.parse().unwrap_or(1.0);
-            lines.push(Line::from(vec![
-                Span::styled("    ", Style::default()),
-                bar(used / total, 24),
-                Span::styled(
-                    format!("  {} / {} MiB   util {}%   {}°C", g.mem_used, g.mem_total, g.util, g.temp),
-                    Style::default().fg(DIM),
-                ),
-            ]));
-        }
-        lines.push(Line::from(""));
-        lines.push(section("SERVERS"));
-        if s.servers.is_empty() {
-            lines.push(dim_line("    none running"));
-        }
-        for (a, p) in &s.servers {
-            lines.push(Line::from(vec![
-                Span::styled("    ● ", Style::default().fg(Color::Green)),
-                Span::styled(format!("{a}  "), Style::default().fg(FG)),
-                Span::styled(format!(":{p}"), Style::default().fg(DIM)),
-            ]));
-        }
-        lines.push(Line::from(""));
-        lines.push(section("MODELS"));
-        for (label, size, exists) in &s.sizes {
-            let (mk, col) = if *exists {
-                ("✓", Color::Green)
-            } else {
-                ("✗", Color::Rgb(200, 160, 60))
-            };
-            lines.push(Line::from(vec![
-                Span::styled(format!("    {mk} "), Style::default().fg(col)),
-                Span::styled(format!("{:<30}", label), Style::default().fg(FG)),
-                Span::styled(size.clone(), Style::default().fg(DIM)),
-            ]));
-        }
-    } else {
-        lines.push(dim_line("    (no data)"));
+
+    // CPU
+    let c = &s.cpu;
+    lines.push(Line::from(vec![key("CPU"), val(c.model.clone()), dim(format!("  ·  {} threads", c.threads))]));
+    let mut row = vec![indent(), pct_bar(c.total), val(format!("  {:>3.0}%", c.total))];
+    if c.temp.is_some() {
+        row.extend([gap(), val(temp(c.temp))]);
     }
-    f.render_widget(Paragraph::new(lines), pad(area));
+    if c.mhz_avg > 0.0 {
+        row.extend([gap(), val(format!("{:.1} GHz", c.mhz_avg / 1000.0)), dim(format!(" avg · {:.1} max", c.mhz_max / 1000.0))]);
+    }
+    lines.push(Line::from(row));
+    // one cell per thread, height = load
+    if !c.cores.is_empty() && w > 14 + 10 {
+        let ticks = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+        let mut row = vec![indent()];
+        for v in c.cores.iter().take(w.saturating_sub(24)) {
+            let i = ((v / 100.0) * 7.0).round().clamp(0.0, 7.0) as usize;
+            let col = if *v > 90.0 { Color::Rgb(255, 80, 80) } else { crate::theme::rgb(crate::theme::lerp(th().bottom, th().top, v / 100.0)) };
+            row.push(Span::styled(ticks[i].to_string(), Style::default().fg(col)));
+        }
+        row.push(dim("  per thread".into()));
+        lines.push(Line::from(row));
+    }
+    lines.push(Line::from(""));
+
+    // GPU
+    if s.gpus.is_empty() {
+        lines.push(Line::from(vec![key("GPU"), dim("no NVIDIA GPU found".into())]));
+    }
+    for g in &s.gpus {
+        lines.push(Line::from(vec![key("GPU"), val(g.name.clone())]));
+        let mut row = vec![indent(), pct_bar(g.util), val(format!("  {:>3.0}%", g.util))];
+        if g.temp.is_some() {
+            row.extend([gap(), val(temp(g.temp))]);
+        }
+        if let Some(p) = g.power {
+            row.extend([gap(), val(format!("{p:.0} W"))]);
+            if let Some(l) = g.power_limit {
+                row.push(dim(format!(" / {l:.0}")));
+            }
+        }
+        if let Some(cl) = g.clock {
+            row.extend([gap(), val(format!("{cl:.0} MHz"))]);
+            if let Some(m) = g.clock_max {
+                row.push(dim(format!(" / {m:.0}")));
+            }
+        }
+        if let Some(m) = g.mem_clock {
+            row.push(dim(format!("  ·  mem {m:.0} MHz")));
+        }
+        lines.push(Line::from(row));
+        let frac = if g.mem_total > 0.0 { g.mem_used / g.mem_total } else { 0.0 };
+        lines.push(Line::from(vec![
+            indent(),
+            bar(frac, bar_w),
+            val(format!("  {:.1} / {:.1} GB", g.mem_used / 1024.0, g.mem_total / 1024.0)),
+            dim("  VRAM".into()),
+        ]));
+    }
+    lines.push(Line::from(""));
+
+    // memory
+    let m = &s.mem;
+    let used = m.total.saturating_sub(m.available);
+    let mut row = vec![
+        key("MEMORY"),
+        bar(if m.total > 0 { used as f64 / m.total as f64 } else { 0.0 }, bar_w),
+        val(format!("  {} / {}", gb(used), gb(m.total))),
+        dim("  RAM".into()),
+    ];
+    if m.swap_total > 0 {
+        let su = m.swap_total.saturating_sub(m.swap_free);
+        row.extend([gap(), val(format!("{} / {}", gb(su), gb(m.swap_total))), dim("  swap".into())]);
+    }
+    lines.push(Line::from(row));
+    let (sram, svram): (u64, u64) = s.servers.values().fold((0, 0), |a, v| (a.0 + v.ram, a.1 + v.vram));
+    if !s.servers.is_empty() {
+        lines.push(Line::from(vec![indent(), dim(format!("model servers hold {} RAM · {} VRAM", gb(sram), gb(svram)))]));
+    }
+    lines.push(Line::from(""));
+
+    // servers: one row per model of the profile
+    let label_w = w.saturating_sub(60).clamp(12, 30);
+    lines.push(Line::from(vec![
+        Span::styled(format!("  {:<lw$}", "SERVERS", lw = label_w + 2), Style::default().fg(th().dim).add_modifier(Modifier::BOLD)),
+        dim(format!("  {:<6}{:>8} {:>8} {:>5} {:>7}   now", "port", "ram", "vram", "cpu", "up")),
+    ]));
+    for (i, md) in app.models.iter().enumerate() {
+        let label: String = if md.label.chars().count() > label_w { format!("{}…", md.label.chars().take(label_w - 1).collect::<String>()) } else { md.label.clone() };
+        let (gen, pp, _, _) = crate::usage::speed_ctx(&app.stats_recent, &md.label);
+        let avg = if gen > 0.0 {
+            let mut t = format!("avg {gen:.1} t/s");
+            if pp > 0.0 {
+                t.push_str(&format!(" · prompt {}", rate(pp)));
+            }
+            t
+        } else {
+            String::new()
+        };
+        match s.servers.get(&md.port) {
+            Some(sv) => {
+                use crate::sampler::Activity;
+                let (now, ncol) = match &sv.activity {
+                    Activity::Generating(r) => (format!("▶ writing {}", rate(*r)), Color::Green),
+                    Activity::Prompt(d, t, r) => {
+                        // llama-server often reports progress only at the end
+                        let txt = if *d == 0 || *r <= 0.0 {
+                            format!("◐ reading prompt · {} tokens", crate::usage::short(*t))
+                        } else {
+                            format!("◐ reading prompt {}% · {}", if *t > 0 { d * 100 / t } else { 0 }, rate(*r))
+                        };
+                        (txt, Color::Rgb(230, 190, 80))
+                    }
+                    Activity::Idle => ("idle".to_string(), DIM),
+                    Activity::Unknown => ("loading…".to_string(), Color::Rgb(230, 190, 80)),
+                };
+                lines.push(Line::from(vec![
+                    Span::styled("  ● ", Style::default().fg(Color::Green)),
+                    Span::styled(format!("{label:<label_w$}"), Style::default().fg(WHITE)),
+                    dim(format!("  :{:<5}", md.port)),
+                    val(format!("{:>8} {:>8} {:>4.0}% {:>7}", gb(sv.ram), gb(sv.vram), sv.cpu, uptime(sv.uptime))),
+                    Span::styled(format!("   {now}"), Style::default().fg(ncol).add_modifier(Modifier::BOLD)),
+                ]));
+            }
+            None => {
+                let size = app.sizes.get(i).map(|x| x.0.clone()).unwrap_or_default();
+                lines.push(Line::from(vec![
+                    Span::styled("  ○ ", Style::default().fg(DIM)),
+                    Span::styled(format!("{label:<label_w$}"), Style::default().fg(FG)),
+                    dim(format!("  :{:<5}", md.port)),
+                    dim(format!("stopped · {size} on disk")),
+                ]));
+            }
+        }
+        if !avg.is_empty() {
+            lines.push(Line::from(vec![Span::raw("      "), dim(format!("{avg}  (this month)"))]));
+        }
+    }
+    f.render_widget(Paragraph::new(lines), area);
+}
+
+/// "1.2k t/s" / "74.2 t/s".
+fn rate(r: f64) -> String {
+    if r >= 1000.0 {
+        format!("{:.1}k t/s", r / 1000.0)
+    } else {
+        format!("{r:.1} t/s")
+    }
+}
+
+/// Bytes as "18.2 GB" / "512 MB".
+fn gb(b: u64) -> String {
+    let g = b as f64 / 1_073_741_824.0;
+    if g >= 1.0 {
+        format!("{g:.1} GB")
+    } else {
+        format!("{:.0} MB", b as f64 / 1_048_576.0)
+    }
+}
+
+/// Seconds as "3d 4h", "1h 12m", "5m".
+fn uptime(s: u64) -> String {
+    let (d, h, m) = (s / 86400, s % 86400 / 3600, s % 3600 / 60);
+    if d > 0 {
+        format!("{d}d {h}h")
+    } else if h > 0 {
+        format!("{h}h {m:02}m")
+    } else {
+        format!("{m}m")
+    }
 }
 
 fn draw_help(f: &mut Frame, area: Rect, app: &App) {
