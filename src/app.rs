@@ -137,6 +137,8 @@ pub struct App {
     stats_rx: Option<std::sync::mpsc::Receiver<crate::sampler::Snapshot>>,
     /// this month's answers, for the servers' average speeds
     pub stats_recent: Vec<crate::usage::Entry>,
+    /// this month's answers, for the menu's detail panel (loaded with the profile)
+    pub menu_recent: Vec<crate::usage::Entry>,
     pub status: String,
     pub launch: Option<usize>,
     pub quit: bool,
@@ -505,7 +507,7 @@ pub const PLACEHOLDERS: &[&str] = &[
     "/clear to reset chat",
 ];
 
-pub const SETTINGS_FIELDS: usize = 11;
+pub const SETTINGS_FIELDS: usize = 12;
 
 /// A slash command: canonical name, aliases, argument hint, description.
 pub struct Command {
@@ -586,6 +588,11 @@ impl App {
         if app.cfg.update_check != "off" {
             app.update_rx = Some(crate::update::spawn_check());
         }
+        // build the PC sheet now (it asks nvidia-smi), so the first message
+        // doesn't wait for it
+        if app.cfg.pc_info {
+            std::thread::spawn(crate::sysinfo::spec_note);
+        }
         app
     }
 
@@ -608,6 +615,7 @@ impl App {
             })
             .collect();
         self.running = vec![false; self.models.len()];
+        self.menu_recent = crate::usage::load(&crate::usage::month_of(crate::usage::now()));
         self.look = p.look();
         crate::theme::set(self.look.theme);
         // preselect the last-used model
@@ -666,6 +674,7 @@ impl App {
             stats: None,
             stats_rx: None,
             stats_recent: Vec::new(),
+            menu_recent: Vec::new(),
             status: String::new(),
             launch: None,
             quit: false,
@@ -858,6 +867,9 @@ impl App {
             &crate::memory::load(&crate::memory::global_path()),
             &crate::memory::load(&crate::memory::profile_path(&self.cfg.profile)),
         )];
+        if self.cfg.pc_info {
+            sys.push(crate::sysinfo::spec_note()); // cached after the first build
+        }
         if let Some(n) = self.active_skill.as_ref().and_then(crate::skills::note) {
             sys.push(n);
         }
@@ -2168,6 +2180,7 @@ impl App {
                     self.look = p.look();
                 }
             }
+            11 => self.cfg.pc_info = !self.cfg.pc_info,
             _ => {}
         }
         self.cfg.save();

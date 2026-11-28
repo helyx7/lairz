@@ -9,7 +9,7 @@
 </pre>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-1.14.1.0-ee2c2c">
+  <img alt="version" src="https://img.shields.io/badge/version-1.15.0.0-ee2c2c">
   <img alt="rust" src="https://img.shields.io/badge/rust-%E2%89%A51.88-ee2c2c?logo=rust&logoColor=white">
   <img alt="tui" src="https://img.shields.io/badge/TUI-ratatui-8c1818">
   <img alt="platform" src="https://img.shields.io/badge/linux-CachyOS%20%C2%B7%20Arch%20%C2%B7%20Fedora%20%C2%B7%20Debian%20%C2%B7%20NixOS-111111?logo=linux&logoColor=white">
@@ -42,7 +42,7 @@ What a fresh install looks like (default LAIRZ profile, Blood theme, skull; the 
   ████  █  █  ███  █  █  ████     ████▄▄▄▄████
   ▀▀▀▀  ▀  ▀  ▀▀▀  ▀  ▀  ▀▀▀▀     ████████████
                                    ▀▀ ▀▀ ▀▀ ▀▀
-  LAIRZ  ·  local AI model manager  ·  v1.14.1.0
+  LAIRZ  ·  local AI model manager  ·  v1.15.0.0
 
    ▌ 1 ○ Example 8B (edit me)        missing   :8080 llama.cpp
 
@@ -165,6 +165,8 @@ Add one `[[model]]` block per model (each with its own port). Keys `1`-`9` open 
 
 `ctx` and `threads` (also set in settings → *context* / *threads*, for the highlighted model) reach the server through a small systemd drop-in, `~/.config/systemd/user/<unit>.d/lairz.conf`, which adds `-c`/`-t` to the unit's own command. Restart the server (`R`) to use new values. Left out = the server's own values. A start script must pass its arguments on (`"$@"`).
 
+**PC info** (settings → *pc info*, on by default): every message also tells the model about this PC — OS, kernel, CPU, GPU + VRAM, RAM, filesystem, desktop, shell and package managers — so advice and install commands fit it. Read-only facts, built once per run; no user name, host name, paths or addresses.
+
 **Reasoning settings** go with every message: *reasoning* `on`/`off` switches the model's thinking (`auto` = the server's default), *effort* caps the thinking tokens (`low` 1k, `medium` 8k, `high` no limit; change the limits in settings or in `/effort`).
 
 ## Using LairZ
@@ -180,7 +182,7 @@ Setup also makes your own launch command (for example `lair`).
 
 ### Menu
 
-Each model shows `●` when its server is up (`○` down), its size and port. `⏎` or `1`-`9` opens the chat, `x` starts/stops its server, `R` restarts it, `s` settings, `p` profiles, `t` stats, `?` keys, `q` quits.
+Each model shows `●` when its server is up (`○` down) and its size. On a wide window (94+ columns) a panel beside the list shows the highlighted row in detail: for a model its status, port, file and folder, vision, context, threads, unit, this month's speeds and the keys that work; for settings / profiles / stats a short summary. Settings and Profiles use the same list + detail layout (settings also say what each one does and when it takes effect). Narrow windows keep the single list. `⏎` or `1`-`9` opens the chat, `x` starts/stops its server, `R` restarts it, `s` settings, `p` profiles, `t` stats, `?` keys, `q` quits.
 
 **Not enough memory?** Before a stopped server starts, LairZ compares the model's files with free RAM + GPU memory (it measures what the running servers really hold). If it won't fit, a popup names the server(s) to stop: `y` stops them and goes on, `s` starts anyway, `esc` cancels.
 
@@ -326,6 +328,7 @@ src/
   stream.rs    streaming worker       clipboard.rs  copy (OSC 52, wl-copy…)
   sampler.rs   stats: 1 s background sampler (CPU, GPU, RAM, servers, /slots)
   loader.rs    watches a starting server: progress + ready
+  sysinfo.rs   short PC spec sheet for the models (pc info)
   model.rs     models.toml            stats.rs   CPU / GPU / servers
   server.rs    ctx/threads → systemd drop-in for the model's server
   config.rs    global settings        paths.rs   folders

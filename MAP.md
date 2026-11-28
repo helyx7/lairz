@@ -24,6 +24,7 @@ Rust + ratatui TUI to chat with local llama.cpp models, start/stop their systemd
 - `src/config.rs` — global `config.toml`
 - `src/sampler.rs` — stats screen background sampler (1 s; CPU/GPU/RAM, per-server RAM/VRAM/CPU, live t/s from `/slots`)
 - `src/loader.rs` — watches a starting server (RSS+VRAM vs file size, `/health`), chat loading bar + held message
+- `src/sysinfo.rs` — PC spec sheet sent to models (`pc_info` setting), cached `spec_note()`
 - `src/server.rs` — per-model ctx/threads → systemd drop-in `~/.config/systemd/user/<unit>.d/lairz.conf`
 - `src/paths.rs` — config/data dirs, old zoko57 migration, test root
 - `src/memory.rs` — global + per-profile `memory.md`, `<remember>`/`<forget>` tags
@@ -43,7 +44,7 @@ Rust + ratatui TUI to chat with local llama.cpp models, start/stop their systemd
 - new slash command → `Command` list in `src/app.rs`, handler in `src/main.rs` `handle_chat_key`
 - what is sent to the model (system notes, memory, skill, image) → `App::send` in `src/app.rs`
 - keys on menu/settings/stats → `handle_key` in `src/main.rs`
-- a screen's look → `src/ui.rs`
+- a screen's look → `src/ui.rs` (wide menus: `draw_menu` / `menu_detail`, `draw_settings` + `setting_help`; profiles: `profile_detail` in `src/setup.rs`; long lines: `fit_line`, keys: `keys_lines`)
 - new setting → `src/config.rs` (or `Settings` in `src/profile.rs`) + `setting_rows` in `src/ui.rs` + `settings_adjust` in `src/app.rs` (same order)
 - reasoning/effort request fields → `add_reasoning` in `src/app.rs`
 - new model backend → `src/model.rs` `Backend` + `src/backend.rs`
