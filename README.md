@@ -9,7 +9,7 @@
 </pre>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-1.11.0.0-ee2c2c">
+  <img alt="version" src="https://img.shields.io/badge/version-1.12.0.0-ee2c2c">
   <img alt="rust" src="https://img.shields.io/badge/rust-%E2%89%A51.88-ee2c2c?logo=rust&logoColor=white">
   <img alt="tui" src="https://img.shields.io/badge/TUI-ratatui-8c1818">
   <img alt="platform" src="https://img.shields.io/badge/linux-CachyOS%20%C2%B7%20Arch%20%C2%B7%20Fedora%20%C2%B7%20Debian%20%C2%B7%20NixOS-111111?logo=linux&logoColor=white">
@@ -42,7 +42,7 @@ What a fresh install looks like (default LAIRZ profile, Blood theme, skull; the 
   ████  █  █  ███  █  █  ████     ████▄▄▄▄████
   ▀▀▀▀  ▀  ▀  ▀▀▀  ▀  ▀  ▀▀▀▀     ████████████
                                    ▀▀ ▀▀ ▀▀ ▀▀
-  LAIRZ  ·  local AI model manager  ·  v1.11.0.0
+  LAIRZ  ·  local AI model manager  ·  v1.12.0.0
 
    ▌ 1 ○ Example 8B (edit me)        missing   :8080 llama.cpp
 
@@ -70,8 +70,8 @@ That's it. Everything else is optional.
 
 - **Chat** — full-screen, streaming, with a live preview of the model's thinking, plan/build modes, `/` command popup, copy by selecting with the mouse, scrolling, history.
 - **Server control** — `x` starts/stops a model's server, `R` restarts it (systemd `--user` units).
-- **Make it yours** — your name as a block logo, 13 gradient themes (or your own two colors), 20 art pieces or your own image/text art.
-- **Profiles** — up to 3, each with its own look, model list and settings.
+- **Make it yours** — your name as a block logo, 13 gradient themes (or your own two colors), 21 art pieces or your own image/text art.
+- **Profiles** — up to 3 of your own plus a built-in *default* one, each with its own look, model list and settings.
 - **Stats** — live CPU + GPU curves, VRAM, running servers; token usage as a calendar, per day, per model, per month, per year.
 - **Runs everywhere** — CachyOS, Arch, Fedora, Debian/Ubuntu, openSUSE, NixOS (tested on every push).
 
@@ -244,10 +244,12 @@ Each model shows `●` when its server is up (`○` down), its size and port. `�
 
 1. **Name** — up to 10 characters, drawn as a block logo (live preview).
 2. **Theme** — Blood, Ember, Gold, Sunset, Sakura, Synthwave, Violet, Ocean, Ice, Aurora, Matrix, Toxic, Mono, or your own two colors (`#top` → `#bottom`). Everything is tinted from it.
-3. **Art** — 20 built-in pieces (skull, ghost, cat, heart, star, moon, sun, rocket, sword, eye, crown, flame, diamond, bolt, mushroom, alien, robot, pine, key, coffee), none, or **your own**: a text file or an image (`.png .jpg .gif .webp .bmp`), resized to fit while keeping its shape. *Art size* in settings: `compact` (default, close to the logo height) or `large`.
+3. **Art** — 21 built-in pieces (skull, ghost, cat, heart, star, moon, sun, rocket, sword, eye, crown, flame, diamond, bolt, mushroom, alien, robot, pine, key, coffee, prism), none, or **your own**: a text file or an image (`.png .jpg .gif .webp .bmp`), resized to fit while keeping its shape. *Art size* in settings: `compact` (default, close to the logo height) or `large`.
 4. **Launch command** — the word you type to start LairZ (letters, digits, `- _ .`, max 65; existing commands are refused).
 
-**Profiles** — up to 3, each with its own look, **its own models** and its own settings. `p` in the menu (or `/profile`):
+The last step of the setup and of a new profile is a **review**: every choice in a list — pick one and ⏎ to change it (you come straight back), then *create* or *discard* (nothing is saved).
+
+**Profiles** — up to 3, each with its own look, **its own models** and its own settings, plus the built-in **default** profile (grey name, ◭ mark, a shaded 3D *Prism* with its reflection). It is made once from the models and settings of the profile you were using, doesn't count toward the 3 and can't be deleted. `p` in the menu (or `/profile`):
 
 | key | action |
 |-----|--------|
@@ -256,7 +258,7 @@ Each model shows `●` when its server is up (`○` down), its size and port. `�
 | `e` | edit the look |
 | `m` | edit its models (`$VISUAL` / `$EDITOR`, else nano or vi) |
 | `c` | copy models and/or settings from another profile |
-| `d` | delete (asks first; the last one can't be deleted) |
+| `d` | delete (asks first; the default profile can't be deleted) |
 
 ## Stats & usage
 

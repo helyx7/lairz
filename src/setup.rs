@@ -54,6 +54,18 @@ pub struct Wizard {
     copy_settings: bool,
     pub alias: String,
     error: String,
+    /// selected row on the last (review) step
+    review_idx: usize,
+    /// a step opened from the review: ⏎ / esc go straight back to it
+    back_to_done: bool,
+}
+
+/// Rows of the review step: jump to a step, save, or throw the draft away.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Review {
+    Go(Step),
+    Save,
+    Discard,
 }
 
 /// Rows in the art list: library pieces, [your imported art], import…, none.
@@ -97,7 +109,10 @@ impl Wizard {
             copy_settings: true,
             alias: default_alias.to_string(),
             error: String::new(),
+            review_idx: 0,
+            back_to_done: false,
         };
+        w.review_idx = w.review_rows().iter().position(|r| *r == Review::Save).unwrap_or(0);
         if mode != Mode::New {
             w.keep_title = Some((base.name.clone(), base.title.clone(), base.title_white));
         }
@@ -112,6 +127,15 @@ impl Wizard {
             })
             .unwrap_or(0);
         w
+    }
+
+    fn review_rows(&self) -> Vec<Review> {
+        let mut v: Vec<Review> = self.steps.iter().filter(|s| **s != Step::Done).map(|s| Review::Go(*s)).collect();
+        v.push(Review::Save);
+        if self.mode != Mode::FirstRun {
+            v.push(Review::Discard);
+        }
+        v
     }
 
     fn step(&self) -> Step {
@@ -188,6 +212,9 @@ impl Wizard {
 }
 
 // ---------------------------------------------------------------- alias ----
+
+/// Name color of the built-in default profile.
+const GREY: Color = Color::Rgb(140, 140, 140);
 
 const BUILTINS: &[&str] = &[
     "alias", "bg", "cd", "command", "echo", "eval", "exec", "exit", "export", "false", "fg", "hash", "history",
@@ -326,6 +353,9 @@ pub fn handle_key(app: &mut App, k: KeyEvent) {
         w.error.clear();
         if w.sub.is_some() {
             w.sub = None;
+        } else if w.back_to_done {
+            w.back_to_done = false;
+            w.at = w.steps.len() - 1;
         } else if w.at > 0 {
             w.at -= 1;
         } else {
@@ -335,7 +365,10 @@ pub fn handle_key(app: &mut App, k: KeyEvent) {
     let next = |w: &mut Wizard| {
         w.error.clear();
         w.sub = None;
-        if w.at + 1 < w.steps.len() {
+        if w.back_to_done {
+            w.back_to_done = false;
+            w.at = w.steps.len() - 1;
+        } else if w.at + 1 < w.steps.len() {
             w.at += 1;
         }
     };
@@ -412,7 +445,21 @@ pub fn handle_key(app: &mut App, k: KeyEvent) {
             type_into(&mut w.alias, &k, 65, |c| c.is_ascii_graphic());
         }
         // --- done ---
-        (Step::Done, KeyCode::Enter) => finish = true,
+        (Step::Done, KeyCode::Up | KeyCode::Down) => {
+            let n = w.review_rows().len();
+            w.review_idx = if k.code == KeyCode::Up { (w.review_idx + n - 1) % n } else { (w.review_idx + 1) % n };
+        }
+        (Step::Done, KeyCode::Enter) => match w.review_rows().get(w.review_idx).copied() {
+            Some(Review::Go(s)) => {
+                if let Some(i) = w.steps.iter().position(|x| *x == s) {
+                    w.at = i;
+                    w.back_to_done = true;
+                    w.error.clear();
+                }
+            }
+            Some(Review::Discard) => cancel = true,
+            _ => finish = true,
+        },
         _ => {}
     }
     if cancel {
@@ -555,7 +602,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         Step::Models => "Models",
         Step::Settings => "Chat settings",
         Step::Alias => "Launch command",
-        Step::Done => "Save",
+        Step::Done => "Review",
     };
     let mut head = title_spans(&look, " ");
     head.push(Span::styled(
@@ -661,27 +708,50 @@ pub fn draw(f: &mut Frame, app: &App) {
             });
         }
         Step::Done => {
-            lines.push(hint("Summary"));
+            lines.push(hint("Check everything — pick a line to change it"));
             lines.push(Line::from(""));
-            let row = |k: &str, v: String| {
-                Line::from(vec![
-                    Span::styled(format!("    {k:<10}"), Style::default().fg(DIM)),
-                    Span::styled(v, Style::default().fg(WHITE)),
-                ])
-            };
-            lines.push(row("name", prof.name.clone()));
-            lines.push(row("theme", prof.theme_name()));
-            lines.push(row("art", prof.art_name()));
-            match &w.mode {
-                Mode::New => {
-                    lines.push(row("models", if w.copy_models { "copied".into() } else { "example list".into() }));
-                    lines.push(row("settings", if w.copy_settings { "copied".into() } else { "defaults".into() }));
-                }
-                Mode::FirstRun => lines.push(row("command", w.alias.trim().to_string())),
-                Mode::Edit(_) => {}
+            for (i, r) in w.review_rows().into_iter().enumerate() {
+                let sel = i == w.review_idx;
+                let bar = Span::styled(if sel { "  ▌ " } else { "    " }, Style::default().fg(th().accent).add_modifier(Modifier::BOLD));
+                let line = match r {
+                    Review::Go(s) => {
+                        let (k, v) = match s {
+                            Step::Name => ("name", prof.name.clone()),
+                            Step::Theme => ("theme", prof.theme_name()),
+                            Step::Art => ("art", prof.art_name()),
+                            Step::Models => ("models", if w.copy_models { "copied from this profile".into() } else { "example list".into() }),
+                            Step::Settings => ("settings", if w.copy_settings { "copied from this profile".into() } else { "defaults".into() }),
+                            Step::Alias => ("command", w.alias.trim().to_string()),
+                            _ => ("", String::new()),
+                        };
+                        Line::from(vec![
+                            bar,
+                            Span::styled(format!("{k:<10}"), Style::default().fg(if sel { WHITE } else { DIM })),
+                            Span::styled(v, Style::default().fg(WHITE).add_modifier(if sel { Modifier::BOLD } else { Modifier::empty() })),
+                            Span::styled(if sel { "   ⏎ change" } else { "" }, Style::default().fg(th().dim)),
+                        ])
+                    }
+                    Review::Save => {
+                        let label = match w.mode {
+                            Mode::New => "✓ create the profile",
+                            Mode::Edit(_) => "✓ save",
+                            Mode::FirstRun => "✓ finish setup",
+                        };
+                        lines.push(Line::from(""));
+                        Line::from(vec![bar, Span::styled(label, Style::default().fg(Color::Green).add_modifier(if sel { Modifier::BOLD } else { Modifier::empty() }))])
+                    }
+                    Review::Discard => {
+                        let label = match w.mode {
+                            Mode::New => "✗ discard — don't create it",
+                            _ => "✗ discard the changes",
+                        };
+                        Line::from(vec![bar, Span::styled(label, Style::default().fg(th().accent).add_modifier(if sel { Modifier::BOLD } else { Modifier::empty() }))])
+                    }
+                };
+                lines.push(line);
             }
             lines.push(Line::from(""));
-            lines.push(hint("⏎ save  ·  esc back"));
+            lines.push(hint("↑↓ pick  ·  ⏎ change / save  ·  esc back"));
         }
     }
     if !w.error.is_empty() {
@@ -708,7 +778,7 @@ pub struct CopyPick {
 
 pub fn handle_profiles_key(app: &mut App, k: KeyEvent) {
     let n = app.prof_list.len();
-    let rows = n + usize::from(n < profile::MAX);
+    let rows = n + usize::from(profile::user_count(&app.prof_list) < profile::MAX);
     // delete confirmation
     if app.prof_confirm {
         if let KeyCode::Char('y') | KeyCode::Char('Y') = k.code {
@@ -811,7 +881,9 @@ pub fn handle_profiles_key(app: &mut App, k: KeyEvent) {
             }
         }
         KeyCode::Char('d') | KeyCode::Delete if !on_new => {
-            if n <= 1 {
+            if app.prof_list.get(app.prof_idx).is_some_and(|(s, _)| s == profile::DEFAULT) {
+                app.toast("✗ the default profile can't be deleted");
+            } else if n <= 1 {
                 app.toast("✗ can't delete the only profile");
             } else {
                 app.prof_confirm = true;
@@ -822,7 +894,7 @@ pub fn handle_profiles_key(app: &mut App, k: KeyEvent) {
 }
 
 fn new_profile(app: &mut App) {
-    if app.prof_list.len() >= profile::MAX {
+    if profile::user_count(&app.prof_list) >= profile::MAX {
         app.toast(format!("✗ max {} profiles — delete one first (d)", profile::MAX));
     } else {
         open(app, Mode::New);
@@ -850,7 +922,7 @@ pub fn draw_profiles(f: &mut Frame, app: &App) {
         .split(area);
     let mut head = title_spans(&app.look, " ");
     head.push(Span::styled(
-        format!("  PROFILES  ·  {n}/{}", profile::MAX),
+        format!("  PROFILES  ·  {}/{} + default", profile::user_count(&app.prof_list), profile::MAX),
         Style::default().fg(th().dim).add_modifier(Modifier::BOLD),
     ));
     f.render_widget(Paragraph::new(Line::from(head)), chunks[0]);
@@ -867,14 +939,19 @@ pub fn draw_profiles(f: &mut Frame, app: &App) {
         let mut row = vec![
             Span::styled(if on { "  ▌ " } else { "    " }, Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
             Span::styled(if active { "★ " } else { "  " }, Style::default().fg(Color::Rgb(230, 190, 80))),
-            Span::styled(format!("{:<12}", p.title), if on { Style::default().fg(WHITE).add_modifier(Modifier::BOLD) } else { Style::default().fg(FG) }),
+            if slug == profile::DEFAULT {
+                // the built-in one: grey name with a small prism mark
+                Span::styled(format!("◭ {:<10}", p.title.to_lowercase()), Style::default().fg(if on { Color::Rgb(200, 200, 200) } else { GREY }).add_modifier(if on { Modifier::BOLD } else { Modifier::empty() }))
+            } else {
+                Span::styled(format!("{:<12}", p.title), if on { Style::default().fg(WHITE).add_modifier(Modifier::BOLD) } else { Style::default().fg(FG) })
+            },
         ];
         row.extend(sw);
         let mem = crate::memory::load(&crate::memory::profile_path(slug)).len();
         row.push(Span::styled(format!("  {:<11} {:<10} {:<10} effort {:<7} {mem} memor{}", p.theme_name(), p.art_name(), models, p.settings.effort, if mem == 1 { "y" } else { "ies" }), Style::default().fg(DIM)));
         lines.push(Line::from(row));
     }
-    if n < profile::MAX {
+    if profile::user_count(&app.prof_list) < profile::MAX {
         let on = app.prof_idx >= n;
         lines.push(Line::from(vec![
             Span::styled(if on { "  ▌ " } else { "    " }, Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
@@ -976,6 +1053,42 @@ mod tests {
         w.theme_idx = PALETTES.len();
         w.hex = ["#00ff00".into(), "#003300".into()];
         assert_eq!(w.profile(&base).theme().top, (0, 255, 0));
+    }
+
+    #[test]
+    fn review_step_jumps_back_and_discards() {
+        crate::paths::use_test_root("review");
+        let mut app = App::bare(crate::config::Config::default(), Vec::new(), Vec::new());
+        let key = |app: &mut App, c: KeyCode| handle_key(app, KeyEvent::new(c, KeyModifiers::NONE));
+        let mut w = Wizard::new(Mode::New, &Profile::classic(), "x");
+        w.name = "OLD".into();
+        w.at = w.steps.len() - 1; // on the review
+        assert_eq!(w.review_rows()[w.review_idx], Review::Save);
+        app.wizard = Some(w);
+        app.screen = Screen::Wizard;
+        // pick "name", change it, ⏎ comes straight back to the review
+        for _ in 0..5 {
+            key(&mut app, KeyCode::Up);
+        }
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(app.wizard.as_ref().unwrap().step(), Step::Name);
+        key(&mut app, KeyCode::Char('X'));
+        key(&mut app, KeyCode::Enter);
+        let w = app.wizard.as_ref().unwrap();
+        assert_eq!(w.step(), Step::Done);
+        assert_eq!(w.name, "OLDX");
+        // esc from a step opened from the review also goes back to it
+        key(&mut app, KeyCode::Enter); // name row still selected
+        key(&mut app, KeyCode::Esc);
+        assert_eq!(app.wizard.as_ref().unwrap().step(), Step::Done);
+        // discard: wizard closes, nothing created
+        for _ in 0..6 {
+            key(&mut app, KeyCode::Down);
+        }
+        assert_eq!(app.wizard.as_ref().unwrap().review_rows()[app.wizard.as_ref().unwrap().review_idx], Review::Discard);
+        key(&mut app, KeyCode::Enter);
+        assert!(app.wizard.is_none());
+        assert!(profile::list().iter().all(|(_, p)| p.name != "OLDX"));
     }
 
     #[test]

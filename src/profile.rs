@@ -9,6 +9,16 @@ use std::path::PathBuf;
 
 pub const MAX: usize = 3;
 
+/// The built-in profile: always there, can't be deleted, doesn't count
+/// toward `MAX`. Grey look with the Prism art; starts with the models of
+/// the profile that was active when it was made.
+pub const DEFAULT: &str = "default";
+
+/// Profiles that count toward `MAX` (all but the default one).
+pub fn user_count(list: &[(String, Profile)]) -> usize {
+    list.iter().filter(|(s, _)| s != DEFAULT).count()
+}
+
 /// Per-profile chat settings (a subset of `Config`).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
@@ -85,6 +95,18 @@ impl Profile {
             name: "LAIRZ".into(),
             title: "LAIRZ".into(),
             title_white: 1,
+            ..Profile::classic()
+        }
+    }
+
+    /// Look of the built-in default profile: grey, Prism art.
+    pub fn default_look() -> Profile {
+        Profile {
+            name: "DEFAULT".into(),
+            title: "DEFAULT".into(),
+            title_white: 0,
+            theme: "mono".into(),
+            art: "prism".into(),
             ..Profile::classic()
         }
     }
@@ -192,7 +214,8 @@ pub fn list() -> Vec<(String, Profile)> {
             Some((t, slug, p))
         })
         .collect();
-    v.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+    // the default profile first, then by age
+    v.sort_by(|a, b| (a.1 != DEFAULT).cmp(&(b.1 != DEFAULT)).then(a.0.cmp(&b.0)).then(a.1.cmp(&b.1)));
     v.into_iter().map(|(_, s, p)| (s, p)).collect()
 }
 
@@ -220,7 +243,7 @@ pub fn slug_for(name: &str) -> String {
 /// Create a profile. `models_from`: copy that profile's models (None = the
 /// example list). Returns the new slug.
 pub fn create(p: &Profile, models_from: Option<&str>) -> Result<String, String> {
-    if list().len() >= MAX {
+    if user_count(&list()) >= MAX {
         return Err(format!("you already have {MAX} profiles; delete one first"));
     }
     let slug = slug_for(&p.name);
@@ -252,6 +275,9 @@ pub fn copy_settings(from: &str, to: &str) -> Result<(), String> {
 pub fn delete(slug: &str) -> Result<(), String> {
     if slug.is_empty() || slug.contains('/') || slug.contains("..") {
         return Err("bad profile id".into());
+    }
+    if slug == DEFAULT {
+        return Err("the default profile can't be deleted".into());
     }
     let d = dir(slug);
     if !d.starts_with(crate::paths::profiles_dir()) || !d.join("profile.toml").is_file() {
@@ -287,6 +313,21 @@ pub fn ensure(cfg: &Config) -> String {
         cfg.profile.clone()
     } else {
         all[0].0.clone()
+    }
+}
+
+/// Make sure the default profile exists; a new one copies the models and
+/// chat settings of `from` (the active profile). Never touches an existing one.
+pub fn ensure_default(from: &str) {
+    if file(DEFAULT).is_file() {
+        return;
+    }
+    let mut p = Profile::default_look();
+    if let Some(src) = load(from) {
+        p.settings = src.settings;
+    }
+    if save(DEFAULT, &p).is_ok() {
+        let _ = copy_models(from, DEFAULT);
     }
 }
 
@@ -347,6 +388,15 @@ mod tests {
         assert_eq!(load(&first).unwrap().settings.effort, "high");
         assert!(models_path(&first).is_file());
 
+        // the built-in default profile: grey, Prism, the active models
+        ensure_default(&first);
+        let d = load(DEFAULT).unwrap();
+        assert_eq!((d.theme.as_str(), d.art.as_str()), ("mono", "prism"));
+        assert_eq!(d.settings.effort, "high");
+        assert_eq!(std::fs::read(models_path(&first)).unwrap(), std::fs::read(models_path(DEFAULT)).unwrap());
+        assert!(delete(DEFAULT).is_err());
+        assert_eq!(list()[0].0, DEFAULT);
+
         let mut p = Profile::classic();
         p.name = "NEON".into();
         p.theme = "synth".into();
@@ -359,12 +409,13 @@ mod tests {
         p.name = "NEON".into();
         let s3 = create(&p, None).unwrap();
         assert_eq!(s3, "neon-2"); // unique slug
-        assert!(create(&p, None).is_err()); // max 3
-        assert_eq!(list().len(), 3);
+        assert!(create(&p, None).is_err()); // max 3 (default not counted)
+        assert_eq!(list().len(), 4);
+        assert_eq!(user_count(&list()), 3);
 
         delete(&s3).unwrap();
         assert!(delete("../x").is_err());
-        assert_eq!(list().len(), 2);
+        assert_eq!(list().len(), 3);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }
