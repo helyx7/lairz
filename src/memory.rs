@@ -35,7 +35,7 @@ fn save(p: &Path, facts: &[String]) -> std::io::Result<()> {
         .unwrap_or_default();
     let head = if head.trim().is_empty() { HEADER.to_string() } else { head };
     let body: String = facts.iter().map(|f| format!("- {f}\n")).collect();
-    std::fs::write(p, format!("{head}{body}"))
+    crate::paths::write_atomic(p, format!("{head}{body}").as_bytes())
 }
 
 /// Create an empty memory file (header only) so it can be opened in an editor.

@@ -185,7 +185,14 @@ pub fn fit_text(text: &str) -> Result<Vec<String>, String> {
 /// (transparency, or difference from the corner colour), scale it into the
 /// box keeping its aspect, and draw it with half blocks (▀ ▄ █).
 pub fn fit_image(path: &std::path::Path) -> Result<Vec<String>, String> {
-    let img = image::open(path).map_err(|e| format!("cannot read image: {e}"))?.to_rgba8();
+    // cap size and memory so a huge (or hostile) file can't eat all RAM
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(256 << 20);
+    let mut reader = image::ImageReader::open(path).map_err(|e| format!("cannot read image: {e}"))?;
+    reader.limits(limits);
+    let img = reader.decode().map_err(|e| format!("cannot read image: {e}"))?.to_rgba8();
     let (w, h) = img.dimensions();
     if w == 0 || h == 0 {
         return Err("empty image".into());
@@ -254,7 +261,12 @@ pub fn import(path: &str) -> Result<Vec<String>, String> {
     if ["png", "jpg", "jpeg", "gif", "webp", "bmp"].contains(&ext.as_str()) {
         fit_image(&p)
     } else {
-        let text = std::fs::read_to_string(&p).map_err(|e| format!("cannot read: {e}"))?;
+        // read at most 1 MiB: art is small, a huge file is a mistake
+        use std::io::Read;
+        let mut text = String::new();
+        std::fs::File::open(&p)
+            .and_then(|f| f.take(1 << 20).read_to_string(&mut text))
+            .map_err(|e| format!("cannot read: {e}"))?;
         fit_text(&text)
     }
 }

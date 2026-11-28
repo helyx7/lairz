@@ -1,5 +1,5 @@
 # MAP — LairZ
-Updated: 2026-11-28 (v1.16)
+Updated: 2026-11-29 (v1.17.0.0: macOS port + review fixes)
 
 ## What it is
 Rust + ratatui TUI to chat with local llama.cpp models, start/stop their systemd user servers, and show GPU/usage stats. Binary `lairz` (was Zoko57).
@@ -9,7 +9,7 @@ Rust + ratatui TUI to chat with local llama.cpp models, start/stop their systemd
 - build + install: `./install.sh` (or `lairz update`) → `~/.local/bin/lairz`
 - test: `cargo test` (unit tests live inside each `src/*.rs`)
 - version bump: `scripts/bump.sh MAJOR.FEATURE.CHANGE.FIX` (updates `VERSION`, `Cargo.toml`, `README.md`)
-- CI: `.github/workflows/ci.yml` (5 distros + nix, smoke test `lairz --version`)
+- CI: `.github/workflows/ci.yml` (5 distros + nix, smoke test `lairz --version`; macOS arm64 + Intel build/test/install)
 
 ## Layout
 - `src/main.rs` — entry, CLI (`update|setup|version`), event loop `run`, key handling `handle_key` / `handle_chat_key`, `run_backend`
@@ -20,13 +20,15 @@ Rust + ratatui TUI to chat with local llama.cpp models, start/stop their systemd
 - `src/chat.rs` — older plain-terminal HTTP chat loop + themed header
 - `src/backend.rs` — builds the command to launch a model (llama.cpp / python / vllm)
 - `src/model.rs` — `Model`, `Backend`, reads `models.toml`
-- `src/profile.rs` — profiles (max 3): `profiles/<slug>/{profile.toml,models.toml}`
-- `src/config.rs` — global `config.toml`
+- `src/profile.rs` — profiles (max 3): `profiles/<slug>/{profile.toml,models.toml}`; `read()` returns parse errors, `ensure()` never overwrites an existing profile.toml
+- `src/config.rs` — global `config.toml` (parse error → `load_err` set, defaults for this run, `save()` refuses)
 - `src/sampler.rs` — stats screen background sampler (1 s; CPU/GPU/RAM, per-server RAM/VRAM/CPU, live t/s from `/slots`)
 - `src/loader.rs` — watches a starting server (RSS+VRAM vs file size, `/health`), chat loading bar + held message
 - `src/sysinfo.rs` — PC spec sheet sent to models (`pc_info` setting), cached `spec_note()`
-- `src/server.rs` — per-model ctx/threads → systemd drop-in `~/.config/systemd/user/<unit>.d/lairz.conf`
-- `src/paths.rs` — config/data dirs, old zoko57 migration, test root
+- `src/server.rs` — per-model ctx/threads → systemd drop-in `~/.config/systemd/user/<unit>.d/lairz.conf` (macOS: `sync` calls `launchd.rs`)
+- `src/launchd.rs` — macOS server control: launchd agents `~/Library/LaunchAgents/<label>.plist`, `launchctl` start/stop, ctx/threads rewritten into `ProgramArguments` (original saved in `~/.local/share/lairz/launchd/`)
+- `src/macos.rs` — macOS probes + parsers (Mach CPU ticks, `vm_stat`, `sysctl`, `ps`, `system_profiler`, `ioreg`, `sw_vers`); `run()` = command with timeout
+- `src/paths.rs` — config/data dirs, old zoko57 migration (temp dir + rename), test root, `write_atomic` (temp + rename, follows symlinks) used by every save
 - `src/memory.rs` — global + per-profile `memory.md`, `<remember>`/`<forget>` tags
 - `src/skills.rs` — `SKILL.md` skills from `~/.config/lairz/skills`
 - `src/stats.rs` — GPU (nvidia-smi), RAM/VRAM, per-unit memory, running servers
@@ -36,7 +38,7 @@ Rust + ratatui TUI to chat with local llama.cpp models, start/stop their systemd
 - `src/art.rs`, `src/art.txt`, `src/art_compact.txt`, `src/logo.txt` — art library + import
 - `src/clipboard.rs` — OSC52 + wl-copy/xclip
 - `src/update.rs` — background update check vs origin `VERSION`
-- `examples/` — sample `models.toml` + systemd units for new users
+- `examples/` — sample `models.toml` + systemd units + macOS launchd plist for new users
 - `scripts/` — `bump.sh`, Inkling python chat helpers
 - `flake.nix` — Nix build
 
@@ -51,6 +53,8 @@ Rust + ratatui TUI to chat with local llama.cpp models, start/stop their systemd
 - colors → `src/theme.rs`
 
 ## Gotchas
+- OS split: Linux code is `#[cfg(not(target_os = "macos"))]`, the macOS twin of each function sits next to it with `#[cfg(target_os = "macos")]` (stats.rs, sampler.rs, loader.rs, sysinfo.rs, paths.rs, server.rs). Parsers in macos.rs/launchd.rs build everywhere, so Linux `cargo test` covers them.
+- macOS keeps `~/.config/lairz` + `~/.local/share/lairz` (not ~/Library). Unified memory: VRAM = 0 per process, `vram_free()` = 0.
 - Source folder is still `~/tools/zoko57`; repo is `helyx7/lairz` (private), push via `git@github-helyx7:...`.
 - Qwen template errors (500) on 2+ system messages: always send ONE joined system message.
 - Tests: use a scratch `XDG_CONFIG_HOME` + `XDG_DATA_HOME`, or real memory/usage gets test data.
@@ -59,3 +63,9 @@ Rust + ratatui TUI to chat with local llama.cpp models, start/stop their systemd
 - Don't change the existing look or AI/model logic without asking.
 - Each version: one commit with a "Potential issues" section, then push.
 - Servers started together race for VRAM (`--fit`): start them one by one (ai-run does).
+- Broken config/profile files are never overwritten: keep that rule when touching load/save.
+- macOS has not run on a real Mac yet; CI `macos` job is the only real test.
+
+## History & next
+- Session history + decisions: Obsidian `~/Note-Zoko/Work/LairZ/History.md` (this map is linked there as `MAP.md`).
+- Open work: `gh issue list -R helyx7/lairz` (label `next-session`).

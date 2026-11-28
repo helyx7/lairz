@@ -56,3 +56,24 @@ jobs:
       - uses: actions/checkout@v4
       - name: cargo test
         run: cargo test --locked
+
+  # macOS: Apple Silicon (macos-latest) and Intel (macos-15-intel)
+  macos:
+    name: macos · ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel]
+    steps:
+      - uses: actions/checkout@v4
+      - name: cargo build
+        run: cargo build --locked
+      - name: cargo test
+        run: cargo test --locked
+      - name: install.sh
+        run: ./install.sh --no-deps
+      - name: smoke test
+        run: |
+          ~/.local/bin/lairz --version
+          test "$(~/.local/bin/lairz --version)" = "lairz $(cat VERSION)"

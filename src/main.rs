@@ -8,6 +8,8 @@ mod stream;
 mod theme;
 mod config;
 mod font;
+mod launchd;
+mod macos;
 mod memory;
 mod model;
 mod paths;

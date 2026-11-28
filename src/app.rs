@@ -585,6 +585,9 @@ impl App {
         crate::profile::ensure_default(&cfg.profile);
         let mut app = App::bare(cfg, Vec::new(), Vec::new());
         app.load_profile();
+        if let Some(e) = app.cfg.load_err.clone() {
+            app.toast(format!("✗ config.toml: {e} (not saved)"));
+        }
         if app.cfg.update_check != "off" {
             app.update_rx = Some(crate::update::spawn_check());
         }
@@ -601,8 +604,15 @@ impl App {
     pub fn load_profile(&mut self) {
         crate::art::set_compact(self.cfg.art_size != "large");
         let slug = self.cfg.profile.clone();
-        let p = crate::profile::load(&slug).unwrap_or_default();
-        p.settings.apply(&mut self.cfg);
+        // a profile.toml that does not parse: say so, keep the current
+        // settings and look, and save nothing (never overwrite it)
+        let (p, prof_err) = match crate::profile::read(&slug) {
+            Ok(p) => (p.unwrap_or_default(), None),
+            Err(e) => (crate::profile::Profile::default(), Some(e)),
+        };
+        if prof_err.is_none() {
+            p.settings.apply(&mut self.cfg);
+        }
         self.models = crate::model::registry_at(&crate::profile::models_path(&slug));
         // sizes computed once per load (fast, no `du`)
         self.sizes = self
@@ -616,7 +626,9 @@ impl App {
             .collect();
         self.running = vec![false; self.models.len()];
         self.menu_recent = crate::usage::load(&crate::usage::month_of(crate::usage::now()));
-        self.look = p.look();
+        if prof_err.is_none() {
+            self.look = p.look();
+        }
         crate::theme::set(self.look.theme);
         // preselect the last-used model
         self.menu_idx = 0;
@@ -628,7 +640,10 @@ impl App {
         self.chat_model = 0;
         self.msgs.clear();
         self.refresh_running();
-        self.cfg.save();
+        match prof_err {
+            Some(e) => self.toast(format!("✗ {e} (not saved)")),
+            None => self.cfg.save(),
+        }
     }
 
     /// Re-read the profile list for the manager (keeps the cursor in range).
@@ -1082,6 +1097,10 @@ impl App {
                     self.sys("wait for the answer to finish (esc stops it)".into());
                 } else if let Some(i) = self.last_user_idx() {
                     let prompt = self.msgs[i].text.clone();
+                    // the picture sent with that question goes again too
+                    if let Some(url) = self.msgs[i].image.take() {
+                        self.pending_image = Some(("picture".into(), url));
+                    }
                     self.msgs.truncate(i);
                     self.input = prompt;
                     self.send();
@@ -2383,6 +2402,31 @@ mod tests {
         assert_eq!(a.msgs[n - 2].text, "q1");
         assert_eq!(a.msgs[n - 1].role, Role::Assistant);
         assert!(a.streaming);
+    }
+
+    #[test]
+    fn retry_keeps_picture() {
+        let mut a = app();
+        turn(&mut a, "q1", "a1");
+        let i = a.last_user_idx().unwrap();
+        a.msgs[i].image = Some("data:image/png;base64,AAAA".into());
+        a.chat_command("/retry");
+        let u = a.msgs.iter().rev().find(|m| m.role == Role::User).unwrap();
+        assert_eq!(u.image.as_deref(), Some("data:image/png;base64,AAAA"));
+    }
+
+    #[test]
+    fn broken_profile_is_not_overwritten() {
+        let mut a = app();
+        a.cfg.profile = "broken".into();
+        let f = crate::profile::dir("broken").join("profile.toml");
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(&f, "name = [oops").unwrap();
+        a.cfg.effort = "low".into();
+        a.load_profile();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "name = [oops");
+        assert_eq!(a.cfg.effort, "low", "old settings kept");
+        assert!(a.toast.as_ref().is_some_and(|(m, _)| m.contains("profile.toml")));
     }
 
     #[test]

@@ -38,6 +38,10 @@ pub struct Config {
     pub budget_medium: u32,
     /// send a short sheet about this PC (OS, CPU, GPU, RAM…) to the models
     pub pc_info: bool,
+    /// set when config.toml exists but does not parse: the defaults are used
+    /// for this run only and the file is never overwritten (not saved)
+    #[serde(skip)]
+    pub load_err: Option<String>,
 }
 
 impl Default for Config {
@@ -61,6 +65,7 @@ impl Default for Config {
             budget_low: 1024,
             budget_medium: 8192,
             pc_info: true,
+            load_err: None,
         }
     }
 }
@@ -73,7 +78,11 @@ impl Config {
     pub fn load() -> Config {
         let p = Config::path();
         match std::fs::read_to_string(&p) {
-            Ok(s) => toml::from_str(&s).unwrap_or_default(),
+            // a file that does not parse is NEVER overwritten (like models.toml)
+            Ok(s) => toml::from_str(&s).unwrap_or_else(|e: toml::de::Error| Config {
+                load_err: Some(e.message().trim().replace('\n', ", ")),
+                ..Config::default()
+            }),
             Err(_) => {
                 let c = Config::default();
                 c.save();
@@ -83,12 +92,15 @@ impl Config {
     }
 
     pub fn save(&self) {
+        if self.load_err.is_some() {
+            return; // broken config.toml: keep the user's file as it is
+        }
         let p = Config::path();
         if let Some(dir) = p.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
         if let Ok(s) = toml::to_string_pretty(self) {
-            let _ = std::fs::write(&p, s);
+            let _ = crate::paths::write_atomic(&p, s.as_bytes());
         }
         // chat settings also live in the active profile
         if !self.profile.is_empty() {
@@ -100,5 +112,34 @@ impl Config {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn broken_config_is_never_overwritten() {
+        crate::paths::use_test_root("badcfg");
+        let p = Config::path();
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, "effort = [broken").unwrap();
+        let c = Config::load();
+        assert!(c.load_err.is_some());
+        c.save();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "effort = [broken");
+    }
+
+    #[test]
+    fn good_config_saves() {
+        crate::paths::use_test_root("goodcfg");
+        let mut c = Config::load(); // missing: defaults written
+        assert!(c.load_err.is_none());
+        c.effort = "high".into();
+        c.save();
+        assert_eq!(Config::load().effort, "high");
+        let dir = Config::path().parent().unwrap().to_path_buf();
+        assert!(std::fs::read_dir(dir).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".tmp")));
     }
 }

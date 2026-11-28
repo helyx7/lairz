@@ -298,18 +298,31 @@ fn is_ours(p: &std::path::Path) -> bool {
             return true;
         }
     }
-    // an older install of this app (zoko = pre-rename, or lairz)
-    std::process::Command::new(p)
-        .arg("--version")
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
+    // an older install of this app (zoko = pre-rename, or lairz): compare
+    // the real file name instead of running whatever binary is on PATH
+    p.canonicalize()
         .ok()
-        .map(|o| {
-            let v = String::from_utf8_lossy(&o.stdout);
-            v.starts_with("zoko ") || v.starts_with("lairz ")
-        })
-        .unwrap_or(false)
+        .and_then(|t| t.file_name().map(|n| n.to_string_lossy().to_string()))
+        .is_some_and(|n| n == "zoko" || n == "lairz" || n == env!("CARGO_BIN_NAME"))
+}
+
+/// `validate_alias` for the draw code: the PATH scan runs only when the typed
+/// name changes, not on every frame.
+fn validate_alias_cached(name: &str) -> Result<(), String> {
+    thread_local! {
+        static LAST: std::cell::RefCell<Option<(String, Result<(), String>)>> = const { std::cell::RefCell::new(None) };
+    }
+    LAST.with(|c| {
+        let mut c = c.borrow_mut();
+        if let Some((n, r)) = c.as_ref() {
+            if n == name {
+                return r.clone();
+            }
+        }
+        let r = validate_alias(name);
+        *c = Some((name.to_string(), r.clone()));
+        r
+    })
 }
 
 /// Check a launch-command name: 1-65 chars, letters/digits/._- (starting with
@@ -561,7 +574,8 @@ fn save(app: &mut App, w: &Wizard, base: &Profile) -> Result<String, String> {
             Ok(format!("✓ profile {} created", p.title))
         }
         Mode::Edit(slug) => {
-            let mut cur = profile::load(slug).unwrap_or_default();
+            // a profile.toml that does not parse is never overwritten
+            let mut cur = profile::read(slug)?.unwrap_or_default();
             p.settings = cur.settings.clone();
             cur = p;
             profile::save(slug, &cur)?;
@@ -764,7 +778,7 @@ pub fn draw(f: &mut Frame, app: &App) {
             lines.push(Line::from(""));
             lines.push(field("command", &w.alias, true, blink));
             lines.push(Line::from(""));
-            let ok = validate_alias(&w.alias);
+            let ok = validate_alias_cached(&w.alias);
             lines.push(match &ok {
                 Ok(()) => Line::from(Span::styled("    ✓ available", Style::default().fg(Color::Green))),
                 Err(e) => Line::from(Span::styled(format!("    ✗ {e}"), Style::default().fg(th().accent))),
