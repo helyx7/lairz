@@ -64,7 +64,7 @@ fn main() -> io::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     if let Some(cmd) = args.get(1) {
         match cmd.as_str() {
-            "update" => return cmd_update(),
+            "update" => return cmd_update(false),
             "-v" | "--version" | "version" => {
                 println!("lairz {}", version());
                 return Ok(());
@@ -119,7 +119,7 @@ fn main() -> io::Result<()> {
     res?;
     if app.do_update {
         // accepted in the update popup: rebuild, then restart into the new binary
-        cmd_update()?;
+        cmd_update(true)?; // the start-up check already fetched origin
         let bin = install_dest();
         use std::os::unix::process::CommandExt;
         let err = std::process::Command::new(&bin).exec();
@@ -139,7 +139,9 @@ fn install_dest() -> std::path::PathBuf {
 }
 
 /// `lairz update`: pull latest source, rebuild release, reinstall the binary.
-fn cmd_update() -> io::Result<()> {
+/// `fetched`: origin was just fetched (update popup), so only fast-forward
+/// to it — no second trip to GitHub.
+fn cmd_update(fetched: bool) -> io::Result<()> {
     use std::process::Command;
     let repo = update::src_dir().ok_or_else(|| {
         io::Error::other(
@@ -164,10 +166,17 @@ fn cmd_update() -> io::Result<()> {
         Ok(())
     };
 
-    step(
-        "git pull",
-        Command::new("git").args(["-C", repo.to_str().unwrap(), "pull", "--ff-only"]),
-    )?;
+    if fetched {
+        step(
+            "git merge (already fetched)",
+            Command::new("git").args(["-C", repo.to_str().unwrap(), "merge", "--ff-only", "-q", "origin/main"]),
+        )?;
+    } else {
+        step(
+            "git pull",
+            Command::new("git").args(["-C", repo.to_str().unwrap(), "pull", "--ff-only"]),
+        )?;
+    }
     step(
         "cargo build --release",
         Command::new("cargo")
