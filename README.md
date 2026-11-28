@@ -9,7 +9,7 @@
 </pre>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-1.10.1.0-ee2c2c">
+  <img alt="version" src="https://img.shields.io/badge/version-1.10.2.0-ee2c2c">
   <img alt="rust" src="https://img.shields.io/badge/rust-%E2%89%A51.88-ee2c2c?logo=rust&logoColor=white">
   <img alt="tui" src="https://img.shields.io/badge/TUI-ratatui-8c1818">
   <img alt="platform" src="https://img.shields.io/badge/linux-CachyOS%20%C2%B7%20Arch%20%C2%B7%20Fedora%20%C2%B7%20Debian%20%C2%B7%20NixOS-111111?logo=linux&logoColor=white">
@@ -42,7 +42,7 @@ What a fresh install looks like (default LAIRZ profile, Blood theme, skull; the 
   ████  █  █  ███  █  █  ████     ████▄▄▄▄████
   ▀▀▀▀  ▀  ▀  ▀▀▀  ▀  ▀  ▀▀▀▀     ████████████
                                    ▀▀ ▀▀ ▀▀ ▀▀
-  LAIRZ  ·  local AI model manager  ·  v1.10.1.0
+  LAIRZ  ·  local AI model manager  ·  v1.10.2.0
 
    ▌ 1 ○ Example 8B (edit me)        missing   :8080 llama.cpp
 
@@ -156,11 +156,16 @@ size    = "Q4_K_M"
 backend = "llamacpp"
 path    = "~/models/example-8b-Q4_K_M.gguf" # the file (size + "missing" check)
 port    = 8080                              # where its llama-server listens
-threads = 8
+threads = 8                                 # optional: server CPU threads (-t)
+# ctx   = 16384                             # optional: server context size (-c)
 # unit  = "llama-server.service"            # optional: systemd --user unit
 ```
 
 Add one `[[model]]` block per model (each with its own port). Keys `1`-`9` open them.
+
+`ctx` and `threads` (also set in settings → *context* / *threads*, for the highlighted model) reach the server through a small systemd drop-in, `~/.config/systemd/user/<unit>.d/lairz.conf`, which adds `-c`/`-t` to the unit's own command. Restart the server (`R`) to use new values. Left out = the server's own values. A start script must pass its arguments on (`"$@"`).
+
+**Reasoning settings** go with every message: *reasoning* `on`/`off` switches the model's thinking (`auto` = the server's default), *effort* caps the thinking tokens (`low` ~1k, `medium` ~8k, `high` no limit).
 
 ## Using LairZ
 
@@ -211,7 +216,7 @@ Each model shows `●` when its server is up (`○` down), its size and port. `�
 | `/image <file>` (`/img`) | attach a picture to the next message (vision models) |
 | `/status` | model, server, settings |
 | `/settings` | settings popup |
-| `/effort [low\|medium\|high]` | reasoning effort (no arg: picker) |
+| `/effort [low\|medium\|high]` | thinking budget: ~1k · ~8k · no limit (no arg: picker) |
 | `/profile [n\|name]` | switch profile (no arg: picker) |
 | `/keys` | all keys |
 | `/exit` (`/quit`) | back to the menu |
@@ -317,6 +322,7 @@ src/
   art.rs       art library + import   usage.rs   token history
   stream.rs    streaming worker       clipboard.rs  copy (OSC 52, wl-copy…)
   model.rs     models.toml            stats.rs   CPU / GPU / servers
+  server.rs    ctx/threads → systemd drop-in for the model's server
   config.rs    global settings        paths.rs   folders
   update.rs    update check           backend.rs / chat.rs  transformers path
 examples/      models.toml, llama-server.service

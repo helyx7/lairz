@@ -41,7 +41,10 @@ pub struct Model {
     pub path: String,
     pub mmproj: Option<String>,
     pub port: u16,
-    pub threads: u32,
+    /// server context size (llama.cpp `-c`); None = the server's own value
+    pub ctx: Option<u32>,
+    /// server CPU threads (llama.cpp `-t`); None = the server's own value
+    pub threads: Option<u32>,
     pub unit: Option<String>,
     pub note: Option<String>,
 }
@@ -60,8 +63,10 @@ struct Entry {
     mmproj: Option<String>,
     #[serde(default)]
     port: u16,
-    #[serde(default = "def_threads")]
-    threads: u32,
+    #[serde(default)]
+    ctx: Option<u32>,
+    #[serde(default)]
+    threads: Option<u32>,
     #[serde(default)]
     unit: Option<String>,
     #[serde(default)]
@@ -69,9 +74,6 @@ struct Entry {
 }
 fn def_backend() -> String {
     "llamacpp".into()
-}
-fn def_threads() -> u32 {
-    8
 }
 
 #[derive(Serialize, Deserialize)]
@@ -101,6 +103,7 @@ fn entry_to_model(e: Entry) -> Model {
         path: expand(&e.path),
         mmproj: e.mmproj.as_deref().map(expand),
         port: e.port,
+        ctx: e.ctx,
         threads: e.threads,
         unit: e.unit,
         note: e.note,
@@ -140,6 +143,70 @@ pub fn check(p: &std::path::Path) -> Result<usize, String> {
     toml::from_str::<ModelFile>(&s).map(|f| f.model.len()).map_err(|e| e.message().to_string())
 }
 
+/// Set `key = value` in the `[[model]]` block whose `name` is `name`, keeping
+/// every other line (and comment) as it is. `None` removes the key. The file
+/// is only written if the result still parses.
+pub fn set_field(p: &std::path::Path, name: &str, key: &str, value: Option<u32>) -> Result<(), String> {
+    let text = std::fs::read_to_string(p).map_err(|e| e.to_string())?;
+    let out = set_field_in(&text, name, key, value).ok_or_else(|| format!("model `{name}` not found in {}", p.display()))?;
+    toml::from_str::<ModelFile>(&out).map_err(|e| e.message().to_string())?;
+    std::fs::write(p, out).map_err(|e| e.to_string())
+}
+
+fn key_of(line: &str) -> Option<&str> {
+    let l = line.trim_start();
+    if l.starts_with('#') {
+        return None;
+    }
+    l.split_once('=').map(|(k, _)| k.trim())
+}
+
+/// Text-only part of `set_field` (testable).
+pub fn set_field_in(text: &str, name: &str, key: &str, value: Option<u32>) -> Option<String> {
+    let mut lines: Vec<String> = text.lines().map(String::from).collect();
+    // find the block: from a `[[model]]` line to the next table header
+    let mut start = None;
+    let mut i = 0;
+    while i < lines.len() {
+        if lines[i].trim() == "[[model]]" {
+            let end = (i + 1..lines.len()).find(|&j| lines[j].trim_start().starts_with('[')).unwrap_or(lines.len());
+            let is_it = lines[i + 1..end].iter().any(|l| {
+                key_of(l) == Some("name")
+                    && l.split_once('=').is_some_and(|(_, v)| {
+                        let v = v.split('#').next().unwrap_or("").trim();
+                        v.trim_matches('"') == name
+                    })
+            });
+            if is_it {
+                start = Some((i, end));
+                break;
+            }
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+    let (s, e) = start?;
+    let existing = (s + 1..e).find(|&j| key_of(&lines[j]) == Some(key));
+    match (existing, value) {
+        (Some(j), Some(v)) => lines[j] = format!("{key} = {v}"),
+        (Some(j), None) => {
+            lines.remove(j);
+        }
+        (None, Some(v)) => {
+            // after the block's last key line (before its trailing blanks/comments)
+            let last = (s + 1..e).rev().find(|&j| key_of(&lines[j]).is_some()).unwrap_or(s);
+            lines.insert(last + 1, format!("{key} = {v}"));
+        }
+        (None, None) => {}
+    }
+    let mut out = lines.join("\n");
+    if text.ends_with('\n') {
+        out.push('\n');
+    }
+    Some(out)
+}
+
 /// Models used when a models file can't be read: the example entries.
 fn defaults() -> Vec<Entry> {
     toml::from_str::<ModelFile>(EXAMPLE).map(|f| f.model).unwrap_or_default()
@@ -156,5 +223,28 @@ mod tests {
         assert_eq!(m[0].port, 8080);
         assert!(!m[0].path.starts_with('~'), "{}", m[0].path);
         assert!(m[0].unit.is_none());
+    }
+
+    #[test]
+    fn set_field_keeps_the_rest() {
+        let t = "# top comment\n[[model]]\nname = \"a\"\nport = 8080 # main\nthreads = 8\n\n[[model]]\nname = \"b\"\nport = 8081\n";
+        let o = set_field_in(t, "b", "ctx", Some(65536)).unwrap();
+        assert_eq!(o, "# top comment\n[[model]]\nname = \"a\"\nport = 8080 # main\nthreads = 8\n\n[[model]]\nname = \"b\"\nport = 8081\nctx = 65536\n");
+        let o = set_field_in(&o, "a", "threads", Some(16)).unwrap();
+        assert!(o.contains("name = \"a\"\nport = 8080 # main\nthreads = 16\n\n"));
+        let o = set_field_in(&o, "b", "ctx", None).unwrap();
+        assert!(!o.contains("ctx"));
+        assert!(set_field_in(t, "zzz", "ctx", Some(1)).is_none());
+        // a key name inside a comment is not the key
+        let c = "[[model]]\nname = \"a\"\n# ctx = 4096\nport = 1\n";
+        assert_eq!(set_field_in(c, "a", "ctx", Some(8192)).unwrap(), "[[model]]\nname = \"a\"\n# ctx = 4096\nport = 1\nctx = 8192\n");
+    }
+
+    #[test]
+    fn ctx_and_threads_are_optional() {
+        let f: ModelFile = toml::from_str("[[model]]\nname=\"a\"\nlabel=\"A\"\npath=\"/x\"\nctx = 4096\n").unwrap();
+        let m = entry_to_model(f.model.into_iter().next().unwrap());
+        assert_eq!(m.ctx, Some(4096));
+        assert_eq!(m.threads, None);
     }
 }

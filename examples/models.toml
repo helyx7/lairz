@@ -17,7 +17,8 @@ size    = "Q4_K_M"                          # free text (quant)
 backend = "llamacpp"                        # llamacpp | transformers
 path    = "~/models/example-8b-Q4_K_M.gguf" # the file (size + "missing" check)
 port    = 8080                              # where its llama-server listens
-threads = 8
+threads = 8                                 # server CPU threads (-t), optional
+# ctx   = 16384                             # server context size (-c), optional
 # unit  = "llama-server.service"            # optional: systemd --user unit
 # note  = "a warning shown under the entry" # optional
 

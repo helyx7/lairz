@@ -61,7 +61,7 @@ pub fn header(m: &Model, cfg: &Config, logo: &[String]) {
     );
     println!(
         "  {}set    {} {}ctx {}  threads {}  effort {}  temp {}{}",
-        red_dim(), RST, dim(), cfg.ctx, m.threads, cfg.effort, cfg.temp, RST
+        red_dim(), RST, dim(), m.ctx.unwrap_or(cfg.ctx), m.threads.unwrap_or(cfg.threads), cfg.effort, cfg.temp, RST
     );
     println!("  {}{}{}", red_dim(), line, RST);
     println!(
