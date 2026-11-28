@@ -1,5 +1,5 @@
 # MAP — LairZ
-Updated: 2026-11-28 (v1.14)
+Updated: 2026-11-28 (v1.16)
 
 ## What it is
 Rust + ratatui TUI to chat with local llama.cpp models, start/stop their systemd user servers, and show GPU/usage stats. Binary `lairz` (was Zoko57).
@@ -44,7 +44,7 @@ Rust + ratatui TUI to chat with local llama.cpp models, start/stop their systemd
 - new slash command → `Command` list in `src/app.rs`, handler in `src/main.rs` `handle_chat_key`
 - what is sent to the model (system notes, memory, skill, image) → `App::send` in `src/app.rs`
 - keys on menu/settings/stats → `handle_key` in `src/main.rs`
-- a screen's look → `src/ui.rs` (wide menus: `draw_menu` / `menu_detail`, `draw_settings` + `setting_help`; profiles: `profile_detail` in `src/setup.rs`; long lines: `fit_line`, keys: `keys_lines`)
+- a screen's look → `src/ui.rs` (detail panel beside the list on wide windows, under it on tall narrow ones: `panel_layout` + `draw_side` / `draw_below`; menus: `draw_menu` / `menu_detail`, `draw_settings` + `setting_help`; profiles: `profile_detail` in `src/setup.rs`; long lines: `fit_line`, keys: `keys_lines`)
 - new setting → `src/config.rs` (or `Settings` in `src/profile.rs`) + `setting_rows` in `src/ui.rs` + `settings_adjust` in `src/app.rs` (same order)
 - reasoning/effort request fields → `add_reasoning` in `src/app.rs`
 - new model backend → `src/model.rs` `Backend` + `src/backend.rs`

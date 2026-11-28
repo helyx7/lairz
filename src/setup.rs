@@ -992,7 +992,10 @@ pub fn draw_profiles(f: &mut Frame, app: &App) {
     f.render_widget(Paragraph::new(preview), chunks[1]);
 
     // wide window: names on the left, the highlighted profile in detail on the right
-    let side = chunks[2].width >= 94;
+    // tall narrow window (sideways monitor): the same detail under the names
+    let list_h = 1 + n as u16 + u16::from(profile::user_count(&app.prof_list) < profile::MAX);
+    let panel = crate::ui::panel_layout(chunks[2], 50, list_h);
+    let side = !matches!(panel, crate::ui::Panel::Off);
     let mut lines: Vec<Line> = vec![Line::from("")];
     for (i, (slug, p)) in app.prof_list.iter().enumerate() {
         let on = i == app.prof_idx;
@@ -1025,14 +1028,14 @@ pub fn draw_profiles(f: &mut Frame, app: &App) {
             Span::styled("＋ new profile", if on { Style::default().fg(WHITE).add_modifier(Modifier::BOLD) } else { Style::default().fg(th().accent) }),
         ]));
     }
-    if side {
-        let left = Rect { width: 50, ..chunks[2] };
-        let right = Rect { x: chunks[2].x + 51, width: chunks[2].width - 51, ..chunks[2] };
+    if let crate::ui::Panel::Beside(left, right) | crate::ui::Panel::Below(left, right) = panel {
+        let below = matches!(panel, crate::ui::Panel::Below(..));
         f.render_widget(Paragraph::new(lines), left);
         // short window: fewer model names, then fewer blank rows, so the
         // keys at the bottom always show
-        let mut d = profile_detail(app, right.width as usize);
-        let room = right.height.saturating_sub(1) as usize;
+        let dw = if below { right.width.saturating_sub(2) } else { right.width };
+        let mut d = profile_detail(app, dw as usize);
+        let room = right.height.saturating_sub(if below { 3 } else { 1 }) as usize;
         while d.len() > room {
             let model_row = d.iter().rposition(|l| l.spans.first().is_some_and(|s| s.content.starts_with("             ·")));
             let blank = d.iter().rposition(|l| l.width() == 0);
@@ -1043,7 +1046,11 @@ pub fn draw_profiles(f: &mut Frame, app: &App) {
                 None => break,
             }
         }
-        crate::ui::draw_side(f, right, d);
+        if below {
+            crate::ui::draw_below(f, right, d);
+        } else {
+            crate::ui::draw_side(f, right, d);
+        }
     } else {
         let w = chunks[2].width as usize;
         f.render_widget(Paragraph::new(lines.into_iter().map(|l| fit_line(l, w)).collect::<Vec<_>>()), chunks[2]);
