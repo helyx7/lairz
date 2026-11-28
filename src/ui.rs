@@ -52,11 +52,11 @@ pub fn draw(f: &mut Frame, app: &App) {
         draw_toast(f, area, app);
         return;
     }
+    let logo_h = if logo_fits(app, area) { menu_logo_height(app, area.width) } else { 0 };
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            // short screens: the big logo only on the menu, so stats/settings fit
-            Constraint::Length(if area.height < 32 && app.screen != Screen::Menu { 0 } else { menu_logo_height(app) }),
+            Constraint::Length(logo_h),
             Constraint::Length(2),                      // subtitle + rule
             Constraint::Min(0),
             Constraint::Length(2),
@@ -83,9 +83,50 @@ pub fn draw(f: &mut Frame, app: &App) {
     draw_toast(f, area, app);
 }
 
-/// Rows the menu logo block needs: logo + shadow, or the art if taller.
-fn menu_logo_height(app: &App) -> u16 {
-    word_art_layout(app.look.logo.len(), app.look.art.len()).2 as u16
+/// Rows the screen under the logo needs to show everything (menu: every
+/// model and action; settings: every field).
+fn body_need(app: &App) -> u16 {
+    match app.screen {
+        Screen::Menu => (menu_rows(app, true) + 1) as u16,
+        Screen::Settings => crate::app::SETTINGS_FIELDS as u16 + 3,
+        _ => 0,
+    }
+}
+
+/// Show the big logo? Only when it is not cut at the sides and leaves the
+/// screen below enough room (the menu first gets compact, see `draw_menu`).
+fn logo_fits(app: &App, area: Rect) -> bool {
+    let word_w = app.look.logo.iter().map(|r| r.chars().count()).max().unwrap_or(0) as u16;
+    if area.width < word_w + 4 {
+        return false;
+    }
+    let need = match app.screen {
+        Screen::Menu => (menu_rows(app, false) + 1) as u16, // compact menu is fine with a logo
+        Screen::Stats => return area.height >= 32, // stats: charts need the room
+        _ => body_need(app),
+    };
+    area.height >= menu_logo_height(app, area.width) + 2 + need + 2
+}
+
+/// Does the art fit beside the word without being cut?
+fn art_fits(app: &App, width: u16) -> bool {
+    let word_w = app.look.logo.iter().map(|r| r.chars().count()).max().unwrap_or(0);
+    let art_w = app.look.art.iter().map(|r| unicode_width::UnicodeWidthStr::width(r.as_str())).max().unwrap_or(0);
+    (width as usize) >= 2 + word_w + 3 + art_w
+}
+
+/// Rows the menu takes: models (+ notes) and the four actions, with the
+/// spacing rows (`full`) or without them.
+fn menu_rows(app: &App, full: bool) -> usize {
+    let models = app.models.len() + app.models.iter().filter(|m| m.note.is_some()).count();
+    models + 4 + if full { 4 } else { 1 }
+}
+
+/// Rows the menu logo block needs: logo + shadow, or the art if taller
+/// (and shown at this width).
+fn menu_logo_height(app: &App, width: u16) -> u16 {
+    let art = if art_fits(app, width) { app.look.art.len() } else { 0 };
+    word_art_layout(app.look.logo.len(), art).2 as u16
 }
 
 /// Where the block word goes next to the art so both share one horizontal
@@ -150,7 +191,9 @@ pub(crate) fn word_cells(logo: &[String], colors: &[Color], shadow: Color, top_p
 /// profile's art beside it, both vertically centered — like the chat.
 fn draw_logo(f: &mut Frame, area: Rect, app: &App) {
     let logo = &app.look.logo;
-    let art = &app.look.art;
+    let no_art: Vec<String> = Vec::new();
+    // narrow window: drop the art rather than cut it in half
+    let art = if art_fits(app, area.width) { &app.look.art } else { &no_art };
     let colors: Vec<Color> = (0..logo.len()).map(|i| th().ramp[i.min(4)]).collect();
     let (top_px, a_off, total) = word_art_layout(logo.len(), art.len());
     let word = word_cells(logo, &colors, th().shadow, top_px, total);
@@ -172,7 +215,8 @@ fn draw_logo(f: &mut Frame, area: Rect, app: &App) {
 
 fn draw_subtitle(f: &mut Frame, area: Rect, app: &App) {
     let mut spans = title_spans(&app.look, "  ");
-    spans.push(Span::styled("  ·  local AI model manager  ·  ", Style::default().fg(DIM)));
+    let full = app.look.title.chars().count() + 2 + 32 + 10 <= area.width as usize;
+    spans.push(Span::styled(if full { "  ·  local AI model manager  ·  " } else { "  ·  " }, Style::default().fg(DIM)));
     let mut line = Line::from(spans);
     line.push_span(
         Span::styled(
@@ -206,7 +250,27 @@ pub(crate) fn row_style(sel: bool) -> Style {
 }
 
 fn draw_menu(f: &mut Frame, area: Rect, app: &App) {
-    let mut lines: Vec<Line> = vec![Line::from("")];
+    let area = pad(area);
+    let w = area.width as usize;
+    let h = area.height as usize;
+    // columns that fit: label always, then size, port, backend
+    let fixed = 4 + 2 + 2; // marker, number, dot
+    let show_size = w >= fixed + 14 + 10;
+    let show_port = w >= fixed + 20 + 10 + 6;
+    let show_tag = w >= fixed + 28 + 10 + 6 + 9;
+    let extra = if show_size { 10 } else { 0 } + if show_port { 6 } else { 0 } + if show_tag { 9 } else { 0 };
+    let label_w = w.saturating_sub(fixed + extra).clamp(6, 28);
+    let fit = |s: &str, n: usize| -> String {
+        if s.chars().count() <= n {
+            format!("{s:<n$}")
+        } else {
+            let mut t: String = s.chars().take(n.saturating_sub(2)).collect();
+            t.push_str("… ");
+            t
+        }
+    };
+    // model rows (each with its note), kept together for scrolling
+    let mut models: Vec<Vec<Line>> = Vec::new();
     for (i, m) in app.models.iter().enumerate() {
         let sel = app.menu_idx == i;
         let running = app.running.get(i).copied().unwrap_or(false);
@@ -216,40 +280,101 @@ fn draw_menu(f: &mut Frame, area: Rect, app: &App) {
             .get(i)
             .map(|(s, _)| s.clone())
             .unwrap_or_else(|| m.size.clone());
-        lines.push(Line::from(vec![
+        let mut row = vec![
             marker(sel),
             Span::styled(format!("{} ", i + 1), Style::default().fg(th().dim)),
             Span::styled(format!("{dot} "), Style::default().fg(dcol)),
-            Span::styled(format!("{:<28}", m.label), row_style(sel)),
-            Span::styled(format!("{:<10}", size), Style::default().fg(DIM)),
-            Span::styled(
-                format!(":{:<5}", m.port),
-                Style::default().fg(if running { Color::Green } else { DIM }),
-            ),
-            Span::styled(format!("{}", m.backend.tag()), Style::default().fg(th().dim)),
-        ]));
+            Span::styled(fit(&m.label, label_w), row_style(sel)),
+        ];
+        if show_size {
+            row.push(Span::styled(format!("{:<10}", size), Style::default().fg(DIM)));
+        }
+        if show_port {
+            row.push(Span::styled(format!(":{:<5}", m.port), Style::default().fg(if running { Color::Green } else { DIM })));
+        }
+        if show_tag {
+            row.push(Span::styled(m.backend.tag().to_string(), Style::default().fg(th().dim)));
+        }
+        let mut block = vec![Line::from(row)];
         if let Some(note) = &m.note {
-            lines.push(Line::from(Span::styled(
-                format!("        ⚠ {note}"),
+            block.push(Line::from(Span::styled(
+                fit(&format!("        ⚠ {note}"), w).trim_end().to_string(),
                 Style::default().fg(Color::Rgb(200, 160, 60)),
             )));
         }
+        models.push(block);
     }
-    lines.push(Line::from(""));
-    lines.push(rule());
-    lines.push(Line::from(""));
     let actions = ["settings", "profiles", "stats", "quit"];
     let icons = ["✦", "◈", "▣", "⏻"];
     let base = app.models.len();
-    for (j, a) in actions.iter().enumerate() {
-        let sel = app.menu_idx == base + j;
-        lines.push(Line::from(vec![
-            marker(sel),
-            Span::styled(format!("{} ", icons[j]), Style::default().fg(th().accent)),
-            Span::styled(a.to_string(), row_style(sel)),
-        ]));
+    let action_lines: Vec<Line> = actions
+        .iter()
+        .enumerate()
+        .map(|(j, a)| {
+            let sel = app.menu_idx == base + j;
+            Line::from(vec![
+                marker(sel),
+                Span::styled(format!("{} ", icons[j]), Style::default().fg(th().accent)),
+                Span::styled(a.to_string(), row_style(sel)),
+            ])
+        })
+        .collect();
+
+    // short window: first drop the spacing rows, then scroll the models
+    let full = h >= menu_rows(app, true);
+    let spacing = if full { 4 } else { 1 };
+    let room = h.saturating_sub(action_lines.len() + spacing);
+    let (first, last) = model_window(&models, app.menu_idx.min(models.len().saturating_sub(1)), room);
+    let mut lines: Vec<Line> = Vec::new();
+    if full {
+        lines.push(Line::from(""));
     }
-    f.render_widget(Paragraph::new(lines), pad(area));
+    if first > 0 {
+        lines.push(Line::from(Span::styled(format!("    ↑ {} more", first), Style::default().fg(DIM))));
+    }
+    let more_below = models.len() - last;
+    for b in &models[first..last] {
+        lines.extend(b.iter().cloned());
+    }
+    if more_below > 0 {
+        lines.push(Line::from(Span::styled(format!("    ↓ {more_below} more"), Style::default().fg(DIM))));
+    }
+    if full {
+        lines.push(Line::from(""));
+        lines.push(rule_w(w));
+        lines.push(Line::from(""));
+    } else {
+        lines.push(rule_w(w));
+    }
+    lines.extend(action_lines);
+    f.render_widget(Paragraph::new(lines), area);
+}
+
+/// Which model blocks fit in `room` rows, keeping `sel` in view (with a
+/// "more" line taking a row at a cut end). Returns (first, end) indexes.
+fn model_window(models: &[Vec<Line>], sel: usize, room: usize) -> (usize, usize) {
+    let rows = |a: usize, b: usize| models[a..b].iter().map(|m| m.len()).sum::<usize>();
+    let n = models.len();
+    if rows(0, n) <= room {
+        return (0, n);
+    }
+    let (mut a, mut b) = (sel, (sel + 1).min(n));
+    loop {
+        let more = usize::from(a > 0) + usize::from(b < n);
+        let mut grew = false;
+        if b < n && rows(a, b + 1) + more <= room {
+            b += 1;
+            grew = true;
+        }
+        let more = usize::from(a > 0) + usize::from(b < n);
+        if a > 0 && rows(a - 1, b) + more <= room {
+            a -= 1;
+            grew = true;
+        }
+        if !grew {
+            return (a, b);
+        }
+    }
 }
 
 /// (name, value, hint) for every settings field, in `settings_adjust` order.
@@ -667,8 +792,13 @@ fn draw_help(f: &mut Frame, area: Rect, app: &App) {
     };
     // narrow terminal: drop the verbose labels so the whole line fits
     let status_w = if app.status.is_empty() { 0 } else { app.status.chars().count() + 4 };
+    let short = "  ↑↓ ⏎ chat  x srv  R  s set  p prof  t stats  ? keys  q quit";
     let txt = if app.screen == Screen::Menu && (area.width as usize) < txt.chars().count() + status_w + 2 {
-        "  ↑↓ ⏎ chat  x srv  R  s set  p prof  t stats  ? keys  q quit"
+        if (area.width as usize) < short.chars().count() + status_w + 2 {
+            "  ↑↓ ⏎ x R s p t ? q"
+        } else {
+            short
+        }
     } else {
         txt
     };
@@ -1758,6 +1888,10 @@ fn section(t: &str) -> Line<'static> {
         format!("  {t}"),
         Style::default().fg(th().dim).add_modifier(Modifier::BOLD),
     ))
+}
+/// The menu rule, never wider than the window.
+fn rule_w(w: usize) -> Line<'static> {
+    Line::from(Span::styled(format!("  {}", "─".repeat(52.min(w.saturating_sub(2)))), Style::default().fg(th().rule)))
 }
 fn rule() -> Line<'static> {
     Line::from(Span::styled(
