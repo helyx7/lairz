@@ -1,5 +1,5 @@
 # MAP — LairZ
-Updated: 2026-11-28
+Updated: 2026-11-28 (v1.14)
 
 ## What it is
 Rust + ratatui TUI to chat with local llama.cpp models, start/stop their systemd user servers, and show GPU/usage stats. Binary `lairz` (was Zoko57).
@@ -22,6 +22,8 @@ Rust + ratatui TUI to chat with local llama.cpp models, start/stop their systemd
 - `src/model.rs` — `Model`, `Backend`, reads `models.toml`
 - `src/profile.rs` — profiles (max 3): `profiles/<slug>/{profile.toml,models.toml}`
 - `src/config.rs` — global `config.toml`
+- `src/sampler.rs` — stats screen background sampler (1 s; CPU/GPU/RAM, per-server RAM/VRAM/CPU, live t/s from `/slots`)
+- `src/loader.rs` — watches a starting server (RSS+VRAM vs file size, `/health`), chat loading bar + held message
 - `src/server.rs` — per-model ctx/threads → systemd drop-in `~/.config/systemd/user/<unit>.d/lairz.conf`
 - `src/paths.rs` — config/data dirs, old zoko57 migration, test root
 - `src/memory.rs` — global + per-profile `memory.md`, `<remember>`/`<forget>` tags
@@ -55,3 +57,4 @@ Rust + ratatui TUI to chat with local llama.cpp models, start/stop their systemd
 - Opening a chat can start the model's systemd unit.
 - Don't change the existing look or AI/model logic without asking.
 - Each version: one commit with a "Potential issues" section, then push.
+- Servers started together race for VRAM (`--fit`): start them one by one (ai-run does).

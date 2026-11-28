@@ -9,7 +9,7 @@
 </pre>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-1.13.0.1-ee2c2c">
+  <img alt="version" src="https://img.shields.io/badge/version-1.14.0.0-ee2c2c">
   <img alt="rust" src="https://img.shields.io/badge/rust-%E2%89%A51.88-ee2c2c?logo=rust&logoColor=white">
   <img alt="tui" src="https://img.shields.io/badge/TUI-ratatui-8c1818">
   <img alt="platform" src="https://img.shields.io/badge/linux-CachyOS%20%C2%B7%20Arch%20%C2%B7%20Fedora%20%C2%B7%20Debian%20%C2%B7%20NixOS-111111?logo=linux&logoColor=white">
@@ -42,7 +42,7 @@ What a fresh install looks like (default LAIRZ profile, Blood theme, skull; the 
   ████  █  █  ███  █  █  ████     ████▄▄▄▄████
   ▀▀▀▀  ▀  ▀  ▀▀▀  ▀  ▀  ▀▀▀▀     ████████████
                                    ▀▀ ▀▀ ▀▀ ▀▀
-  LAIRZ  ·  local AI model manager  ·  v1.13.0.1
+  LAIRZ  ·  local AI model manager  ·  v1.14.0.0
 
    ▌ 1 ○ Example 8B (edit me)        missing   :8080 llama.cpp
 
@@ -193,6 +193,7 @@ Each model shows `●` when its server is up (`○` down), its size and port. `�
 - **Commands** — type `/` for the command popup (`↑↓` pick, `Tab` complete, `⏎` run). Commands that take an argument also open a picker when used without one.
 - **Copy** — drag over text with the mouse: it's copied when you let go (`✓ copied` appears). `/copy` copies the last answer.
 - **Scroll** — mouse wheel, `PgUp`/`PgDn`, `Shift-↑↓`; `End` jumps back to the bottom.
+- **Loading** — opening a model whose server is off starts it and shows a bar on the input line (`◐ loading … 62 %  9 s`, `retry` if it had to restart). Type and press ⏎ meanwhile: the message goes out by itself when the model is ready.
 - **Speed & context** — after each answer the line under the input shows how fast it was (`12.3 t/s`) and how full the model's context is (`ctx 3.2k/16k`, highlighted past 80 %). On a narrow screen the least important parts drop out instead of overlapping the hints. **Stats → usage** shows each model's average t/s and the largest context used this month.
 - **Skills** — `/skills` picks a skill for this chat (folders with a `SKILL.md`, the Claude Code / OpenCode format, in `~/.config/lairz/skills/`); its instructions go to the model and `✦ name` shows under the input. `/skills import` copies yours from `~/.claude/skills` and `~/.config/opencode/skills`; `/skills off` stops.
 - **Memory** — LairZ remembers useful facts about you: a **global** memory (all profiles and models) and one **per profile**. Both go to the model at the start of every chat. Save with `/remember <fact>` (profile) or `/remember global <fact>`; the model also saves lasting facts itself (`✓ remembered` toast, near-copies skipped, passwords/keys never stored). When the model thinks a fact is outdated, a **FORGET?** popup asks you first; `/forget <words>` does the same. `/memory` lists everything; in profiles `r` edits the profile memory, `g` the global one.
@@ -323,6 +324,8 @@ src/
   theme.rs     gradient themes        font.rs    block-letter logo font
   art.rs       art library + import   usage.rs   token history
   stream.rs    streaming worker       clipboard.rs  copy (OSC 52, wl-copy…)
+  sampler.rs   stats: 1 s background sampler (CPU, GPU, RAM, servers, /slots)
+  loader.rs    watches a starting server: progress + ready
   model.rs     models.toml            stats.rs   CPU / GPU / servers
   server.rs    ctx/threads → systemd drop-in for the model's server
   config.rs    global settings        paths.rs   folders
