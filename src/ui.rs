@@ -1,5 +1,6 @@
 use crate::app::{App, Role, Screen};
 use crate::theme::th;
+use crate::tools::secrets;
 use ratatui::prelude::*;
 use ratatui::widgets::{
     Block, Borders, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState,
@@ -1733,7 +1734,7 @@ fn draw_approval(f: &mut Frame, area: Rect, app: &App) {
 
     // the body: what the tool will do
     let a = &ap.call.args;
-    let arg = |k: &str| a[k].as_str().unwrap_or_default().to_string();
+    let arg = |k: &str| secrets::shown(a[k].as_str().unwrap_or_default());
     let mut body: Vec<Line> = Vec::new();
     let plain = |text: &str, style: Style, body: &mut Vec<Line>| {
         for l in wrap(text, inner) {
@@ -1742,23 +1743,13 @@ fn draw_approval(f: &mut Frame, area: Rect, app: &App) {
     };
     match ap.call.name.as_str() {
         "shell" => plain(&format!("$ {}", arg("cmd")), Style::default().fg(WHITE), &mut body),
-        "edit" => {
+        // the diff was worked out when the question was asked (Approval::new)
+        "edit" | "write" => {
             plain(&arg("path"), Style::default().fg(th().dim), &mut body);
-            for l in arg("old").lines() {
-                plain(&format!("- {l}"), Style::default().fg(Color::Red), &mut body);
-            }
-            for l in arg("new").lines() {
-                plain(&format!("+ {l}"), Style::default().fg(Color::Green), &mut body);
-            }
-        }
-        "write" => {
-            plain(&arg("path"), Style::default().fg(th().dim), &mut body);
-            for l in arg("content").lines() {
-                plain(&format!("+ {l}"), Style::default().fg(Color::Green), &mut body);
-            }
+            diff_body(&ap.diff, inner, &mut body);
         }
         _ => {
-            let pretty = serde_json::to_string_pretty(a).unwrap_or_default();
+            let pretty = secrets::shown(&serde_json::to_string_pretty(a).unwrap_or_default());
             for l in pretty.lines() {
                 plain(l, Style::default().fg(FG), &mut body);
             }
@@ -1813,6 +1804,37 @@ fn draw_approval(f: &mut Frame, area: Rect, app: &App) {
         .border_style(Style::default().fg(th().dim))
         .style(Style::default().bg(th().panel));
     f.render_widget(Paragraph::new(lines).block(block), rect);
+}
+
+/// Diff lines of an edit or write, coloured: `-` red, `+` green, context dim.
+/// The mark is its own span, so `wrap` never eats the indent of context lines.
+fn diff_body(lines: &[(char, String)], inner: usize, body: &mut Vec<Line>) {
+    let dim = Style::default().fg(th().dim);
+    for (c, text) in lines {
+        let c = *c;
+        let style = match c {
+            '-' => Style::default().fg(Color::Red),
+            '+' => Style::default().fg(Color::Green),
+            _ => dim,
+        };
+        if c == '@' {
+            body.push(Line::from(Span::styled("  ⋯", dim)));
+            continue;
+        }
+        let mark = match c {
+            '-' => "- ",
+            '+' => "+ ",
+            _ => "  ",
+        };
+        let mut parts = wrap(text, inner.saturating_sub(2).max(1));
+        if parts.is_empty() {
+            parts.push(String::new());
+        }
+        for (i, l) in parts.into_iter().enumerate() {
+            let lead = if i == 0 { mark } else { "  " };
+            body.push(Line::from(vec![Span::styled(lead, style), Span::styled(l, style)]));
+        }
+    }
 }
 
 /// "Not enough memory" popup before a server starts.
@@ -2057,12 +2079,12 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
                 // a note about a broken tool call: dim, not a user line
                 Role::User if msg.tool_name == "error" => {
                     lines.push(Line::from(Span::styled(
-                        format!("⚠ {}", msg.text),
+                        format!("⚠ {}", secrets::shown(&msg.text)),
                         Style::default().fg(th().dim),
                     )));
                 }
                 Role::User => {
-                    for (i, l) in wrap(&msg.text, w.saturating_sub(2)).into_iter().enumerate() {
+                    for (i, l) in wrap(&secrets::shown(&msg.text), w.saturating_sub(2)).into_iter().enumerate() {
                         // plan-mode prompts get a pause mark instead of the arrow
                         let prefix = match (i, msg.plan) {
                             (0, true) => "⏸ ",
@@ -2082,7 +2104,7 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
                     }
                 }
                 Role::System => {
-                    for l in wrap(&msg.text, w) {
+                    for l in wrap(&secrets::shown(&msg.text), w) {
                         lines.push(Line::from(Span::styled(
                             format!("· {l}"),
                             Style::default().fg(th().dim),
@@ -2097,7 +2119,7 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
                     }
                     let mark = if msg.tool_ok { "⚙" } else { "✗" };
                     lines.push(Line::from(Span::styled(
-                        format!("{mark} {} {}", msg.tool_name, msg.text.lines().next().unwrap_or("")),
+                        format!("{mark} {} {}", msg.tool_name, secrets::shown(&msg.text).lines().next().unwrap_or("")),
                         Style::default().fg(th().dim),
                     )));
                 }
@@ -2558,7 +2580,7 @@ fn assistant_lines(app: &App, msg: &crate::app::Msg, live: bool, w: usize) -> Ve
         };
         if rows > 0 {
             // only the tail matters: wrap the last ~4 KB
-            let t = &msg.thinking;
+            let t = secrets::shown(&msg.thinking);
             let start = t.char_indices().rev().nth(4000).map_or(0, |(i, _)| i);
             let wrapped: Vec<String> = wrap(t[start..].trim(), w.saturating_sub(4 + PYR_COLS + 1)).into_iter().filter(|l| !l.trim().is_empty()).collect();
             for l in wrapped.iter().skip(wrapped.len().saturating_sub(rows)) {
@@ -2575,13 +2597,13 @@ fn assistant_lines(app: &App, msg: &crate::app::Msg, live: bool, w: usize) -> Ve
             Span::styled(if app.show_thinking { "  · ctrl-o hide" } else { "  · ctrl-o show" }, Style::default().fg(DIM)),
         ]));
         if app.show_thinking {
-            for l in wrap(msg.thinking.trim(), w.saturating_sub(4)) {
+            for l in wrap(secrets::shown(&msg.thinking).trim(), w.saturating_sub(4)) {
                 out.push(Line::from(vec![gutter(), Span::styled(l, think_style)]));
             }
         }
     }
     // hide memory tags (finished ones and one still being typed)
-    let shown = if live { crate::memory::visible(&msg.text) } else { msg.text.clone() };
+    let shown = secrets::shown(&if live { crate::memory::visible(&msg.text) } else { msg.text.clone() });
     if !shown.is_empty() {
         for l in wrap(&shown, w) {
             out.push(Line::from(Span::styled(l, Style::default().fg(FG))));
@@ -2619,9 +2641,11 @@ fn tool_lines(app: &App, call: &crate::tools::ToolCall, w: usize) -> Vec<Line<'s
     let mut head = vec![
         Span::styled("⚙ ", Style::default().fg(th().accent)),
         Span::styled(call.name.clone(), Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
-        Span::styled(format!("  {}", tool_arg(call)), Style::default().fg(FG)),
+        Span::styled(format!("  {}", secrets::shown(&tool_arg(call))), Style::default().fg(FG)),
     ];
-    let lines_all = result.map_or(0, |r| r.text.lines().count());
+    // secrets in the result are masked before it is split into lines
+    let text = result.map(|r| secrets::shown(&r.text));
+    let lines_all = text.as_deref().map_or(0, |t| t.lines().count());
     if !app.show_thinking && lines_all > 3 {
         head.push(Span::styled("  · ctrl-o show all", Style::default().fg(DIM)));
     }
@@ -2634,7 +2658,7 @@ fn tool_lines(app: &App, call: &crate::tools::ToolCall, w: usize) -> Vec<Line<'s
     out.push(fit_line(Line::from(head), w));
     if let Some(r) = result {
         let shown = if app.show_thinking { lines_all } else { lines_all.min(3) };
-        for (i, l) in r.text.lines().take(shown).enumerate() {
+        for (i, l) in text.iter().flat_map(|t| t.lines()).take(shown).enumerate() {
             let lead = if i == 0 && !r.tool_ok {
                 Span::styled("  ✗ ", Style::default().fg(Color::Red))
             } else {
@@ -2964,11 +2988,12 @@ mod tool_view_tests {
 
     fn asking(always: bool) -> App {
         let mut a = app();
-        a.convo.approval = Some(crate::convo::Approval {
-            call: ToolCall { id: "c1".into(), name: "shell".into(), args: json!({"cmd": "cargo test"}) },
-            reason: always.then(|| "always asks: shell".to_string()),
+        a.convo.approval = Some(crate::convo::Approval::new(
+            ToolCall { id: "c1".into(), name: "shell".into(), args: json!({"cmd": "cargo test"}) },
+            always.then(|| "always asks: shell".to_string()),
             always,
-        });
+            &a.tool_ctx,
+        ));
         a
     }
 
@@ -2986,5 +3011,82 @@ mod tool_view_tests {
         for opt in ["allow this one", "allow for this task", "allow for this chat", "tell it what to do"] {
             assert!(s.contains(opt), "missing {opt}: {s}");
         }
+    }
+
+    #[test]
+    fn tool_result_secret_drawn_masked() {
+        let tok = format!("ghp_{}", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8");
+        let mut a = app();
+        let mut asst = Msg::new(Role::Assistant, "");
+        asst.calls = vec![ToolCall { id: "c1".into(), name: "shell".into(), args: json!({"cmd": "cat .env"}) }];
+        a.msgs.push(asst);
+        let mut t = Msg::new(Role::Tool, format!("GH={tok}\nok"));
+        t.tool_id = Some("c1".into());
+        t.tool_name = "shell".into();
+        t.tool_ok = true;
+        a.msgs.push(t);
+        let s = screen(&a);
+        assert!(!s.contains(&tok), "{s}");
+        assert!(s.contains("GH=•••masked•••"), "{s}");
+        // the stored message keeps the real text: the model still gets it
+        assert!(a.msgs.last().unwrap().text.contains(&tok));
+    }
+
+    #[test]
+    fn popup_edit_shows_diff() {
+        let mut a = app();
+        a.convo.approval = Some(crate::convo::Approval::new(
+            ToolCall { id: "c1".into(), name: "edit".into(), args: json!({"path": "x.txt", "old": "let a = 1;\nlet b = 2;", "new": "let a = 1;\nlet b = 3;"}) },
+            None,
+            false,
+            &a.tool_ctx,
+        ));
+        let s = screen(&a);
+        assert!(s.contains("- let b = 2;"), "{s}");
+        assert!(s.contains("+ let b = 3;"), "{s}");
+        assert!(s.contains("  let a = 1;"), "context line shown: {s}");
+    }
+
+    #[test]
+    fn popup_write_existing_file_diffs_against_disk() {
+        let dir = std::env::temp_dir().join("lairz-popup-write");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("notes.txt");
+        std::fs::write(&file, "keep\nold line\n").unwrap();
+        let mut a = app();
+        a.convo.approval = Some(crate::convo::Approval::new(ToolCall { id: "c1".into(), name: "write".into(), args: json!({"path": file.to_string_lossy(), "content": "keep\nnew line\n"}) }, None, false, &a.tool_ctx));
+        let s = screen(&a);
+        assert!(s.contains("- old line"), "{s}");
+        assert!(s.contains("+ new line"), "{s}");
+        assert!(!s.contains("+ keep"), "unchanged line is context, not added: {s}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn popup_diff_fixed_at_approval_time() {
+        let dir = std::env::temp_dir().join("lairz-popup-cache");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("cache.txt");
+        std::fs::write(&file, "old line\n").unwrap();
+        let mut a = app();
+        a.convo.approval = Some(crate::convo::Approval::new(ToolCall { id: "c1".into(), name: "write".into(), args: json!({"path": file.to_string_lossy(), "content": "new line\n"}) }, None, false, &a.tool_ctx));
+        // the file changes after the question was asked: the popup keeps the diff from that moment
+        std::fs::write(&file, "CHANGED ON DISK\n").unwrap();
+        let s = screen(&a);
+        assert!(s.contains("- old line"), "{s}");
+        assert!(!s.contains("CHANGED ON DISK"), "popup re-read the file: {s}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn popup_diff_masks_secrets() {
+        let tok = format!("ghp_{}", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8");
+        let mut a = app();
+        a.convo.approval = Some(crate::convo::Approval::new(ToolCall { id: "c1".into(), name: "edit".into(), args: json!({"path": "x.env", "old": format!("T={tok}"), "new": "T=none"}) }, None, false, &a.tool_ctx));
+        let s = screen(&a);
+        assert!(!s.contains(&tok), "{s}");
+        assert!(s.contains("•••masked•••"), "{s}");
     }
 }

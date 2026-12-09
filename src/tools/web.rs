@@ -4,6 +4,15 @@ use serde_json::Value;
 use std::io::Read;
 use std::time::Duration;
 
+/// Refusal when the URL carries a secret seen in this chat (`None` = fine).
+pub fn refused(a: &Value, secrets: &[String]) -> Option<ToolOut> {
+    let url = a["url"].as_str()?;
+    if secrets.iter().any(|s| !s.is_empty() && url.contains(s.as_str())) {
+        return Some(ToolOut::err("refused: URL contains a secret from this chat"));
+    }
+    None
+}
+
 pub fn fetch(a: &Value) -> ToolOut {
     let url = match arg_str(a, "url") {
         Ok(u) => u.trim(),

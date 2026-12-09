@@ -13,6 +13,7 @@ pub mod exec;
 pub mod guard;
 pub mod parse;
 pub mod search;
+pub mod secrets;
 pub mod web;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -250,5 +251,72 @@ mod tests {
         let call = ToolCall { id: "1".into(), name: "nope".into(), args: json!({}) };
         let out = run(&call, &mut ctx, &Arc::new(AtomicBool::new(false)));
         assert!(!out.ok && out.text.contains("unknown tool"));
+    }
+}
+
+/// Most diff lines the approval popup shows; the rest is one count line.
+pub const DIFF_CAP: usize = 400;
+
+/// Unified line diff with 3 lines of context: `(' ', line)` same, `('-', line)`
+/// removed, `('+', line)` added, `('@', "")` between separate hunks. More than
+/// `DIFF_CAP` lines: the first ones, then `(' ', "… N more lines")`.
+pub fn diff_lines(old: &str, new: &str) -> Vec<(char, String)> {
+    use similar::{ChangeTag, TextDiff};
+    let diff = TextDiff::from_lines(old, new);
+    let mut out: Vec<(char, String)> = Vec::new();
+    for (gi, group) in diff.grouped_ops(3).iter().enumerate() {
+        if gi > 0 {
+            out.push(('@', String::new()));
+        }
+        for op in group {
+            for ch in diff.iter_changes(op) {
+                let c = match ch.tag() {
+                    ChangeTag::Delete => '-',
+                    ChangeTag::Insert => '+',
+                    ChangeTag::Equal => ' ',
+                };
+                out.push((c, ch.value().trim_end_matches(['\n', '\r']).to_string()));
+            }
+        }
+    }
+    if out.len() > DIFF_CAP {
+        let more = out.len() - DIFF_CAP;
+        out.truncate(DIFF_CAP);
+        out.push((' ', format!("… {more} more lines")));
+    }
+    out
+}
+
+#[cfg(test)]
+mod diff_tests {
+    use super::*;
+
+    #[test]
+    fn diff_basic() {
+        let d = diff_lines("a\nold\nc\n", "a\nnew\nc\n");
+        assert_eq!(
+            d,
+            vec![
+                (' ', "a".to_string()),
+                ('-', "old".to_string()),
+                ('+', "new".to_string()),
+                (' ', "c".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn diff_cap_400() {
+        let old: String = (0..300).map(|i| format!("old{i}\n")).collect();
+        let new: String = (0..300).map(|i| format!("new{i}\n")).collect();
+        let d = diff_lines(&old, &new);
+        assert_eq!(d.len(), DIFF_CAP + 1);
+        assert_eq!(d.last().unwrap(), &(' ', "… 200 more lines".to_string()));
+    }
+
+    #[test]
+    fn diff_new_file_is_all_added() {
+        let d = diff_lines("", "x\ny\n");
+        assert_eq!(d, vec![('+', "x".to_string()), ('+', "y".to_string())]);
     }
 }

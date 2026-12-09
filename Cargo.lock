@@ -562,7 +562,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "lairz"
-version = "1.18.0"
+version = "1.19.0"
 dependencies = [
  "crossterm",
  "dirs",
@@ -574,6 +574,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "similar",
  "toml",
  "unicode-width 0.2.0",
  "ureq",
@@ -1039,6 +1040,15 @@ name = "simd-adler32"
 version = "0.3.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
+
+[[package]]
+name = "similar"
+version = "3.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2f8bec09ae8fae0f4f265a4559a9334be3929d8504e9b536df0a41302bd1733"
+dependencies = [
+ "bstr",
+]
 
 [[package]]
 name = "smallvec"

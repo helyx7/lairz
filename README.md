@@ -9,7 +9,7 @@
 </pre>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-1.18.0.0-ee2c2c">
+  <img alt="version" src="https://img.shields.io/badge/version-1.19.0.0-ee2c2c">
   <img alt="rust" src="https://img.shields.io/badge/rust-%E2%89%A51.88-ee2c2c?logo=rust&logoColor=white">
   <img alt="tui" src="https://img.shields.io/badge/TUI-ratatui-8c1818">
   <img alt="platform" src="https://img.shields.io/badge/linux-CachyOS%20%C2%B7%20Arch%20%C2%B7%20Fedora%20%C2%B7%20Debian%20%C2%B7%20NixOS-111111?logo=linux&logoColor=white">
@@ -46,7 +46,7 @@ What a fresh install looks like (default LAIRZ profile, Blood theme, skull; the 
   ████  █  █  ███  █  █  ████     ████▄▄▄▄████
   ▀▀▀▀  ▀  ▀  ▀▀▀  ▀  ▀  ▀▀▀▀     ████████████
                                    ▀▀ ▀▀ ▀▀ ▀▀
-  LAIRZ  ·  local AI model manager  ·  v1.18.0.0
+  LAIRZ  ·  local AI model manager  ·  v1.19.0.0
 
    ▌ 1 ○ Example 8B (edit me)        missing   :8080 llama.cpp
 
@@ -395,6 +395,10 @@ Settings in `~/.config/lairz/config.toml`:
 - `always_ask = ["..."]` — tool names that always ask, even in full mode.
 
 Per model, `tools = false` in `models.toml` turns tools off for that model (use it for models that handle tool calls badly).
+
+- **Secrets are hidden on screen.** Tokens (GitHub, OpenAI-style `sk-`, Slack, AWS keys), JWTs, private key blocks and `password` / `token` / `secret` / `api_key` values show as `•••masked•••` in the chat. The local model still gets the real text.
+- **`web_fetch` refuses** a URL that contains a secret seen in this chat.
+- **Approval popup shows a diff.** For `edit` and `write`, the popup shows a red/green unified diff of the change before you allow it.
 
 ## Keys
 

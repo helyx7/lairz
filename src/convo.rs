@@ -4,6 +4,8 @@
 //! loop state (`Convo`) and the steps that move it along.
 use crate::app::{App, ChatMode, Msg, Role};
 use crate::tools::guard::{self, Grant, Scope, Verdict};
+use crate::tools::secrets;
+use crate::tools::web;
 use crate::tools::{self, ToolCall, ToolCtx, ToolOut};
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -40,6 +42,34 @@ pub struct Approval {
     pub reason: Option<String>,
     /// on the always-ask list: "allow" choices are not remembered
     pub always: bool,
+    /// the diff shown for edit/write, computed once when the question is asked
+    pub diff: Vec<(char, String)>,
+}
+
+impl Approval {
+    /// A question with its diff worked out now: the file is read once, here.
+    pub fn new(call: ToolCall, reason: Option<String>, always: bool, ctx: &ToolCtx) -> Approval {
+        let a = &call.args;
+        let text = |k: &str| secrets::shown(a[k].as_str().unwrap_or_default());
+        let diff = match call.name.as_str() {
+            "edit" => tools::diff_lines(&text("old"), &text("new")),
+            "write" => {
+                let path = tools::resolve_path(a["path"].as_str().unwrap_or_default(), ctx);
+                let old = current_text(&path).unwrap_or_default();
+                tools::diff_lines(&secrets::shown(&old), &text("content"))
+            }
+            _ => Vec::new(),
+        };
+        Approval { call, reason, always, diff }
+    }
+}
+
+/// Text of a file now, read at most 1 MB. `None` if it cannot be read.
+fn current_text(path: &std::path::Path) -> Option<String> {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    std::fs::File::open(path).ok()?.take(1024 * 1024).read_to_end(&mut buf).ok()?;
+    Some(String::from_utf8_lossy(&buf).into_owned())
 }
 
 /// A tool in a worker thread. The tool context moves into the thread and
@@ -175,6 +205,10 @@ impl App {
 
     /// Permission check for one call: run it, ask, or answer it with a refusal.
     fn dispatch(&mut self, call: ToolCall) {
+        if let Some(out) = web::refused(&call.args, &self.secrets_seen) {
+            self.push_result(call, out);
+            return;
+        }
         if call.name.starts_with("server_") {
             // server tools need the server screens: not wired yet
             self.push_result(call, ToolOut::err("server tools come in a later version"));
@@ -183,8 +217,8 @@ impl App {
         let verdict = guard::check(&call, self.mode, &self.tool_ctx, &self.convo.grants, &self.cfg.always_ask);
         match verdict {
             Verdict::Run => self.spawn_tool(call),
-            Verdict::Ask => self.ask(Approval { call, reason: None, always: false }),
-            Verdict::AlwaysAsk(r) => self.ask(Approval { call, reason: Some(r), always: true }),
+            Verdict::Ask => self.ask(Approval::new(call, None, false, &self.tool_ctx)),
+            Verdict::AlwaysAsk(r) => self.ask(Approval::new(call, Some(r), true, &self.tool_ctx)),
             Verdict::Refuse(r) => self.push_result(call, ToolOut::err(r)),
         }
     }
@@ -261,6 +295,13 @@ impl App {
 
     /// Add a tool's result to the transcript (sent back to the model later).
     fn push_result(&mut self, call: ToolCall, out: ToolOut) {
+        // secrets in a result are remembered: web_fetch will refuse URLs carrying them
+        for s in secrets::mask(&out.text).1 {
+            // short values would block ordinary URLs: only real-looking secrets count
+            if s.chars().count() >= 12 && !self.secrets_seen.contains(&s) {
+                self.secrets_seen.push(s);
+            }
+        }
         let mut m = Msg::new(Role::Tool, out.text);
         m.tool_id = Some(call.id);
         m.tool_name = call.name;
@@ -624,5 +665,50 @@ mod tests {
         a.chat_command(&format!("/cd {}", other.display()));
         assert_eq!(a.tool_ctx.cwd, dir);
         assert_eq!(a.msgs.last().unwrap().text, "wait for the running tool to finish");
+    }
+
+    #[test]
+    fn web_fetch_refuses_secret_url() {
+        let mut a = app();
+        let tok = format!("ghp_{}", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8");
+        // a tool result showing the token is seen
+        a.push_result(call("t0", "shell", json!({"cmd": "env"})), ToolOut::ok(format!("GITHUB={tok}")));
+        assert_eq!(a.secrets_seen, vec![tok.clone()]);
+        a.dispatch(call("w1", "web_fetch", json!({"url": format!("https://example.com/?t={tok}")})));
+        let t = a.msgs.last().unwrap();
+        assert!(!t.tool_ok);
+        assert_eq!(t.text, "refused: URL contains a secret from this chat");
+        // a clean URL is not refused
+        assert!(crate::tools::web::refused(&json!({"url": "https://example.com/"}), &a.secrets_seen).is_none());
+    }
+
+    #[test]
+    fn secrets_reset_on_clear_and_new_chat() {
+        let mut a = app();
+        let tok = format!("ghp_{}", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8");
+        a.push_result(call("t0", "shell", json!({"cmd": "env"})), ToolOut::ok(format!("GH={tok}")));
+        assert_eq!(a.secrets_seen.len(), 1);
+        a.chat_command("/clear");
+        assert!(a.secrets_seen.is_empty(), "cleared by /clear");
+        a.push_result(call("t1", "shell", json!({"cmd": "env"})), ToolOut::ok(format!("GH={tok}")));
+        a.enter_chat(0);
+        assert!(a.secrets_seen.is_empty(), "cleared when a chat is entered");
+    }
+
+    #[test]
+    fn short_values_do_not_block_urls() {
+        let mut a = app();
+        a.push_result(call("t0", "shell", json!({"cmd": "cat cfg"})), ToolOut::ok("token: x"));
+        assert!(a.secrets_seen.is_empty(), "short value not recorded");
+        a.dispatch(call("w1", "web_fetch", json!({"url": "https://example.com/x"})));
+        let t = a.msgs.last().unwrap();
+        assert_ne!(t.text, "refused: URL contains a secret from this chat");
+    }
+
+    #[test]
+    fn only_long_secrets_block_urls() {
+        let mut a = app();
+        a.push_result(call("t0", "shell", json!({"cmd": "cat cfg"})), ToolOut::ok("token: correcthorsebatterystaple\npassword=hunter2"));
+        assert_eq!(a.secrets_seen, vec!["correcthorsebatterystaple".to_string()]);
     }
 }

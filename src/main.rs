@@ -870,11 +870,7 @@ mod tests {
     }
 
     fn asking(a: &mut App) {
-        a.convo.approval = Some(Approval {
-            call: ToolCall { id: "c1".into(), name: "shell".into(), args: json!({"cmd": "echo hi"}) },
-            reason: None,
-            always: false,
-        });
+        a.convo.approval = Some(Approval::new(ToolCall { id: "c1".into(), name: "shell".into(), args: json!({"cmd": "echo hi"}) }, None, false, &a.tool_ctx));
     }
 
     fn press(a: &mut App, c: KeyCode) {
@@ -906,11 +902,7 @@ mod tests {
     }
 
     fn always_asking(a: &mut App) {
-        a.convo.approval = Some(Approval {
-            call: ToolCall { id: "c1".into(), name: "shell".into(), args: json!({"cmd": "echo hi"}) },
-            reason: Some("always asks: shell".into()),
-            always: true,
-        });
+        a.convo.approval = Some(Approval::new(ToolCall { id: "c1".into(), name: "shell".into(), args: json!({"cmd": "echo hi"}) }, Some("always asks: shell".into()), true, &a.tool_ctx));
     }
 
     #[test]
