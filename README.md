@@ -9,7 +9,7 @@
 </pre>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-1.17.0.0-ee2c2c">
+  <img alt="version" src="https://img.shields.io/badge/version-1.18.0.0-ee2c2c">
   <img alt="rust" src="https://img.shields.io/badge/rust-%E2%89%A51.88-ee2c2c?logo=rust&logoColor=white">
   <img alt="tui" src="https://img.shields.io/badge/TUI-ratatui-8c1818">
   <img alt="platform" src="https://img.shields.io/badge/linux-CachyOS%20%C2%B7%20Arch%20%C2%B7%20Fedora%20%C2%B7%20Debian%20%C2%B7%20NixOS-111111?logo=linux&logoColor=white">
@@ -46,7 +46,7 @@ What a fresh install looks like (default LAIRZ profile, Blood theme, skull; the 
   ████  █  █  ███  █  █  ████     ████▄▄▄▄████
   ▀▀▀▀  ▀  ▀  ▀▀▀  ▀  ▀  ▀▀▀▀     ████████████
                                    ▀▀ ▀▀ ▀▀ ▀▀
-  LAIRZ  ·  local AI model manager  ·  v1.17.0.0
+  LAIRZ  ·  local AI model manager  ·  v1.18.0.0
 
    ▌ 1 ○ Example 8B (edit me)        missing   :8080 llama.cpp
 
@@ -89,7 +89,7 @@ That's it. Everything else is optional.
 
 ## Features
 
-- **Chat** — full-screen, streaming, with a live preview of the model's thinking, plan/build modes, `/` command popup, copy by selecting with the mouse, scrolling, history.
+- **Chat** — full-screen, streaming, with a live preview of the model's thinking, permission modes (plan / ask / auto / full), tool calls, `/` command popup, copy by selecting with the mouse, scrolling, history.
 - **Server control** — `x` starts/stops a model's server, `R` restarts it (systemd `--user` units).
 - **Make it yours** — your name as a block logo, 13 gradient themes (or your own two colors), 21 art pieces or your own image/text art.
 - **Profiles** — up to 3 of your own plus a built-in *default* one, each with its own look, model list and settings.
@@ -339,7 +339,7 @@ Each model shows `●` when its server is up (`○` down) and its size. On a wid
 - Type and press `⏎`. The answer streams in; a small 3D pyramid turning on three axes shows it is working; it stops when the answer is done.
 - **Thinking** — while the model reasons you see a live preview of its thoughts (2 lines; `medium` = 5 or `off` in settings → *think preview*). Then it folds into `▲ thought for 12s`; `Ctrl-O` shows or hides the full thinking.
 - **Interrupt / leave** — `esc` always needs **two presses within 3 s**: while the model answers it interrupts; otherwise it goes back to the menu. The hint bottom-right says what the next Esc does.
-- **Plan / Build** — `Shift-Tab` switches. In *plan* mode the model is asked for a step-by-step plan instead of the final answer (your prompt shows `⏸`). *Build* is normal.
+- **Permission modes** — `Shift-Tab` cycles them (or `/mode plan|ask|auto|full`). See [Tools & permission modes](#tools--permission-modes).
 - **Commands** — type `/` for the command popup (`↑↓` pick, `Tab` complete, `⏎` run). Commands that take an argument also open a picker when used without one.
 - **Copy** — drag over text with the mouse: it's copied when you let go (`✓ copied` appears). `/copy` copies the last answer.
 - **Scroll** — mouse wheel, `PgUp`/`PgDn`, `Shift-↑↓`; `End` jumps back to the bottom.
@@ -355,7 +355,8 @@ Each model shows `●` when its server is up (`○` down) and its size. On a wid
 | `/clear` (`/new`) | new conversation |
 | `/menu` (`/home`) | back to the menu |
 | `/model [n\|name]` | switch model (no arg: picker) |
-| `/plan` · `/build` | switch mode |
+| `/mode [plan\|ask\|auto\|full]` | switch permission mode (no arg: picker) |
+| `/cd <dir>` | set the folder the tools work in |
 | `/copy` | copy the last answer |
 | `/retry` | ask the last question again |
 | `/undo` | remove the last question + answer |
@@ -372,6 +373,29 @@ Each model shows `●` when its server is up (`○` down) and its size. On a wid
 | `/keys` | all keys |
 | `/exit` (`/quit`) | back to the menu |
 
+### Tools & permission modes
+
+The model can call tools in the chat: `shell`, `read`, `write`, `edit`, `ls`, `glob`, `grep`, `web_fetch` and `todo`. It runs them in a loop (call, read result, answer) until it has its answer. Each call shows as a `⚙ tool  arg` line; `Ctrl-O` expands the output.
+
+The **permission mode** decides what runs without asking:
+
+| mode | what happens |
+|------|--------------|
+| `plan` | read-only: the model can look, not change anything (default) |
+| `ask` | every change asks first |
+| `auto` | file edits run; shell commands ask |
+| `full` | nothing asks, except the **always-ask** list (`sudo`, `rm -r`, `git push --force`, `git reset --hard`, package installs, writes outside `$HOME`, secret files) |
+
+When a tool asks, a popup shows the command: `1` allows this one, `2` allows it for this task, `3` for this chat, `4` says no (then type what to do instead). `esc` also means no. Full mode is saved as `auto`, so a restart never starts in full.
+
+Settings in `~/.config/lairz/config.toml`:
+
+- `mode = "plan"` — the mode LairZ starts with.
+- `shell = "..."` — the shell for the `shell` tool (empty = your `$SHELL`).
+- `always_ask = ["..."]` — tool names that always ask, even in full mode.
+
+Per model, `tools = false` in `models.toml` turns tools off for that model (use it for models that handle tool calls badly).
+
 ## Keys
 
 | where | key | action |
@@ -380,7 +404,8 @@ Each model shows `●` when its server is up (`○` down) and its size. On a wid
 | | `x` · `R` | start/stop · restart server |
 | | `s` · `p` · `t` · `?` · `q` | settings · profiles · stats · keys · quit |
 | chat | `⏎` · `/` | send · command popup |
-| | `Shift-Tab` · `Ctrl-O` | plan/build · show thinking |
+| | `Shift-Tab` · `Ctrl-O` | next permission mode · show thinking + tool output |
+| | `1` `2` `3` `4` · `esc` | approval popup: allow once · for this task · for this chat · no (esc = no) |
 | | `esc` `esc` | interrupt (while answering) · menu (idle) |
 | | `↑` `↓` | previous / next sent message |
 | | `←` `→` · `Ctrl-A` `Ctrl-E` · `Del` · `Ctrl-W` · `Ctrl-U` | edit the input line |

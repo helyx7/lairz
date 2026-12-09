@@ -41,6 +41,7 @@ pub fn draw(f: &mut Frame, app: &App) {
             draw_settings_modal(f, area, app);
         }
         draw_picker(f, area, app);
+        draw_approval(f, area, app);
         if app.help_open {
             draw_keys_modal(f, area, app);
         }
@@ -1480,6 +1481,7 @@ fn draw_picker(f: &mut Frame, area: Rect, app: &App) {
         PickKind::Profile => " PROFILE ",
         PickKind::Export => " EXPORT ",
         PickKind::Skill => " SKILLS ",
+        PickKind::Mode => " MODE ",
     };
     match p.kind {
         PickKind::Model => {
@@ -1603,6 +1605,27 @@ fn draw_picker(f: &mut Frame, area: Rect, app: &App) {
             lines.push(Line::from(""));
             lines.push(Line::from(Span::styled(format!("   {} skills · ↑↓ pick · ⏎ use · esc close", n - 1), Style::default().fg(DIM))));
         }
+        PickKind::Mode => {
+            let rows = [
+                ("plan", "read-only; the model writes a plan"),
+                ("ask", "asks before every change"),
+                ("auto", "edits run; shell and server restarts ask"),
+                ("full", "nothing asks except the always-ask list"),
+            ];
+            for (i, (name, hint)) in rows.iter().enumerate() {
+                let on = i == p.idx;
+                let cur = app.mode == crate::app::ChatMode::ALL[i];
+                lines.push(Line::from(vec![
+                    Span::styled(sel_row(on), Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
+                    Span::styled(format!("{} ", i + 1), Style::default().fg(th().dim)),
+                    Span::styled(format!("{:<8}", name), row_style(on)),
+                    Span::styled(format!("{:<42}", hint), Style::default().fg(DIM)),
+                    Span::styled(if cur { "current" } else { "" }, Style::default().fg(th().dim)),
+                ]));
+            }
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled("   ↑↓ / 1-4 pick · ⏎ set · esc close", Style::default().fg(DIM))));
+        }
         PickKind::Export => {
             lines.push(Line::from(Span::styled("   Save the chat as Markdown to:", Style::default().fg(FG))));
             lines.push(Line::from(""));
@@ -1697,6 +1720,101 @@ fn draw_forget_modal(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(Paragraph::new(lines).block(block), rect);
 }
 
+/// Permission question over the chat: the tool and what it will do, then
+/// the answers (keys 1-4, ↑↓ + ⏎). Long bodies scroll with PgUp / PgDn.
+fn draw_approval(f: &mut Frame, area: Rect, app: &App) {
+    use crate::convo::{shown_options, ApprovalUi, OPTIONS};
+    let Some(ap) = &app.convo.approval else { return };
+    blur(f, area);
+    let ui: &ApprovalUi = &app.approval_ui;
+    let w = area.width.saturating_sub(4).clamp(1, 90);
+    let inner = (w as usize).saturating_sub(6).max(8);
+    let orange = Color::Rgb(230, 190, 80);
+
+    // the body: what the tool will do
+    let a = &ap.call.args;
+    let arg = |k: &str| a[k].as_str().unwrap_or_default().to_string();
+    let mut body: Vec<Line> = Vec::new();
+    let plain = |text: &str, style: Style, body: &mut Vec<Line>| {
+        for l in wrap(text, inner) {
+            body.push(Line::from(Span::styled(l, style)));
+        }
+    };
+    match ap.call.name.as_str() {
+        "shell" => plain(&format!("$ {}", arg("cmd")), Style::default().fg(WHITE), &mut body),
+        "edit" => {
+            plain(&arg("path"), Style::default().fg(th().dim), &mut body);
+            for l in arg("old").lines() {
+                plain(&format!("- {l}"), Style::default().fg(Color::Red), &mut body);
+            }
+            for l in arg("new").lines() {
+                plain(&format!("+ {l}"), Style::default().fg(Color::Green), &mut body);
+            }
+        }
+        "write" => {
+            plain(&arg("path"), Style::default().fg(th().dim), &mut body);
+            for l in arg("content").lines() {
+                plain(&format!("+ {l}"), Style::default().fg(Color::Green), &mut body);
+            }
+        }
+        _ => {
+            let pretty = serde_json::to_string_pretty(a).unwrap_or_default();
+            for l in pretty.lines() {
+                plain(l, Style::default().fg(FG), &mut body);
+            }
+        }
+    }
+
+    // fixed rows: reason, options, the tell line, hint, blank rows, borders
+    let reason = ap.always.then(|| ap.reason.clone().unwrap_or_else(|| "always asks".into()));
+    let opts = shown_options(ap.always);
+    let fixed = reason.is_some() as usize + opts.len() + ui.tell.is_some() as usize + 6;
+    let max_body = (area.height as usize * 6 / 10).max(3).min((area.height as usize).saturating_sub(fixed).max(1));
+    let body_h = body.len().min(max_body);
+    let max = body.len().saturating_sub(body_h);
+    ui.max_scroll.set(max as u16);
+    let top = (ui.scroll as usize).min(max);
+
+    let mut lines: Vec<Line> = vec![Line::from("")];
+    if let Some(r) = reason {
+        lines.push(Line::from(Span::styled(format!(" {r}"), Style::default().fg(orange))));
+        lines.push(Line::from(""));
+    }
+    lines.extend(body.into_iter().skip(top).take(body_h));
+    lines.push(Line::from(""));
+    for (i, key) in opts.iter().enumerate() {
+        let (_, label) = OPTIONS.iter().find(|(k, _)| k == key).copied().unwrap_or((' ', ""));
+        let on = i == ui.sel;
+        lines.push(Line::from(vec![
+            Span::styled(if on { " ▌ " } else { "   " }, Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
+            Span::styled(format!("{key}  "), Style::default().fg(WHITE).add_modifier(Modifier::BOLD)),
+            Span::styled(label, row_style(on)),
+        ]));
+    }
+    let hint = if let Some(text) = &ui.tell {
+        lines.push(Line::from(vec![
+            Span::styled("   ❯ ", Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
+            Span::styled(format!("{text}▏"), Style::default().fg(WHITE)),
+        ]));
+        "⏎ send · esc back"
+    } else if max > 0 {
+        "↑↓ pick · ⏎ choose · PgUp PgDn scroll · esc no"
+    } else {
+        "↑↓ pick · ⏎ choose · esc no"
+    };
+    lines.push(Line::from(Span::styled(format!("   {hint}"), Style::default().fg(DIM))));
+    lines.push(Line::from(""));
+
+    let rect = centered_rect(w, lines.len() as u16 + 2, area);
+    f.render_widget(Clear, rect);
+    let block = Block::default()
+        .title(Span::styled(format!(" ⚙ {} ", ap.call.name), Style::default().fg(th().accent).add_modifier(Modifier::BOLD)))
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(th().dim))
+        .style(Style::default().bg(th().panel));
+    f.render_widget(Paragraph::new(lines).block(block), rect);
+}
+
 /// "Not enough memory" popup before a server starts.
 fn draw_mem_modal(f: &mut Frame, area: Rect, app: &App) {
     let Some(a) = &app.mem_ask else { return };
@@ -1752,8 +1870,8 @@ fn draw_keys_modal(f: &mut Frame, area: Rect, app: &App) {
             "CHAT",
             &[
                 ("⏎ · /", "send · command popup"),
-                ("Shift-Tab", "plan / build mode"),
-                ("Ctrl-O", "expand / collapse thinking"),
+                ("Shift-Tab", "cycle plan / ask / auto / full"),
+                ("Ctrl-O", "expand / collapse thinking + tool output"),
                 ("↑ ↓", "previous / next message"),
                 ("← → · Ctrl-A/E", "cursor · line start/end"),
                 ("Ctrl-W · Ctrl-U", "delete word · clear input"),
@@ -1925,15 +2043,24 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
     // header): it scrolls with the conversation and comes back after /clear
     let mut lines: Vec<Line> = welcome_lines(&app.look, &m.label);
     let n_msgs = app.msgs.len();
+    // ids of every call made: their results are drawn under the call
+    let call_ids: std::collections::HashSet<&str> = app.msgs.iter().flat_map(|m| m.calls.iter().map(|c| c.id.as_str())).collect();
     if app.msgs.iter().any(|x| !x.text.is_empty()) {
         lines.push(Line::from(""));
         for (mi, msg) in app.msgs.iter().enumerate() {
             // the answer being streamed is shown even before its first token
             let live = app.streaming && mi + 1 == n_msgs && msg.role == Role::Assistant;
-            if msg.text.is_empty() && msg.thinking.is_empty() && !live {
+            if msg.text.is_empty() && msg.thinking.is_empty() && msg.calls.is_empty() && !live {
                 continue;
             }
             match msg.role {
+                // a note about a broken tool call: dim, not a user line
+                Role::User if msg.tool_name == "error" => {
+                    lines.push(Line::from(Span::styled(
+                        format!("⚠ {}", msg.text),
+                        Style::default().fg(th().dim),
+                    )));
+                }
                 Role::User => {
                     for (i, l) in wrap(&msg.text, w.saturating_sub(2)).into_iter().enumerate() {
                         // plan-mode prompts get a pause mark instead of the arrow
@@ -1950,6 +2077,9 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
                 }
                 Role::Assistant => {
                     lines.extend(assistant_lines(app, msg, live, w));
+                    for call in &msg.calls {
+                        lines.extend(tool_lines(app, call, w));
+                    }
                 }
                 Role::System => {
                     for l in wrap(&msg.text, w) {
@@ -1958,6 +2088,18 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
                             Style::default().fg(th().dim),
                         )));
                     }
+                }
+                // a result is drawn under its call (tool_lines); only a result
+                // without a call is shown alone
+                Role::Tool => {
+                    if msg.tool_id.as_deref().is_some_and(|id| call_ids.contains(id)) {
+                        continue;
+                    }
+                    let mark = if msg.tool_ok { "⚙" } else { "✗" };
+                    lines.push(Line::from(Span::styled(
+                        format!("{mark} {} {}", msg.tool_name, msg.text.lines().next().unwrap_or("")),
+                        Style::default().fg(th().dim),
+                    )));
                 }
             }
             lines.push(Line::from(""));
@@ -2093,7 +2235,7 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
     // under the input: full model name · backend · effort (left), hints (right)
     let mode = match app.mode {
         crate::app::ChatMode::Plan => Span::styled("  ⏸ plan mode ", Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
-        crate::app::ChatMode::Build => Span::styled("  ▶ build ", Style::default().fg(DIM)),
+        m => Span::styled(format!("  ▶ {} ", m.name()), Style::default().fg(DIM)),
     };
     // info parts, most important first; on a narrow screen the tail is
     // dropped (and the label shortened) so nothing overlaps the hints
@@ -2101,6 +2243,8 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
     // (drop order: highest number goes first, display order kept)
     let mut parts: Vec<(u8, Vec<Span>)> = vec![
         (0, vec![mode, Span::styled(" · ", Style::default().fg(DIM)), Span::styled(m.label.clone(), Style::default().fg(FG))]),
+        // the working folder goes first when the line is short of room
+        (6, vec![sep(), Span::styled(crate::app::tilde(&app.tool_ctx.cwd), Style::default().fg(DIM))]),
         (5, vec![sep(), Span::styled(m.backend.tag(), Style::default().fg(DIM))]),
         (4, vec![
             sep(),
@@ -2452,6 +2596,56 @@ fn assistant_lines(app: &App, msg: &crate::app::Msg, live: bool, w: usize) -> Ve
     out
 }
 
+/// What a tool call shows after the tool name: the command, the path,
+/// the pattern or the URL; other tools show their arguments as JSON.
+pub(crate) fn tool_arg(call: &crate::tools::ToolCall) -> String {
+    let a = &call.args;
+    let s = |k: &str| a[k].as_str().unwrap_or_default().to_string();
+    let raw = match call.name.as_str() {
+        "shell" => s("cmd"),
+        "read" | "write" | "edit" | "ls" => s("path"),
+        "glob" | "grep" => s("pattern"),
+        "web_fetch" => s("url"),
+        _ => a.to_string(),
+    };
+    raw.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// One tool call: `⚙ tool  arg` (spinner while it runs), then its result
+/// dim and collapsed to 3 lines; Ctrl-O shows all of it.
+fn tool_lines(app: &App, call: &crate::tools::ToolCall, w: usize) -> Vec<Line<'static>> {
+    let mut out: Vec<Line<'static>> = Vec::new();
+    let result = app.msgs.iter().find(|m| m.role == Role::Tool && m.tool_id.as_deref() == Some(call.id.as_str()));
+    let mut head = vec![
+        Span::styled("⚙ ", Style::default().fg(th().accent)),
+        Span::styled(call.name.clone(), Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
+        Span::styled(format!("  {}", tool_arg(call)), Style::default().fg(FG)),
+    ];
+    let lines_all = result.map_or(0, |r| r.text.lines().count());
+    if !app.show_thinking && lines_all > 3 {
+        head.push(Span::styled("  · ctrl-o show all", Style::default().fg(DIM)));
+    }
+    if app.convo.running.as_ref().is_some_and(|r| r.call.id == call.id) {
+        let spin = ["◐", "◓", "◑", "◒"][(app.anim_epoch.elapsed().as_millis() / 150 % 4) as usize];
+        head.push(Span::styled(format!("  {spin} running…"), Style::default().fg(th().accent)));
+    } else if app.convo.approval.as_ref().is_some_and(|a| a.call.id == call.id) {
+        head.push(Span::styled("  · waiting for you", Style::default().fg(th().accent)));
+    }
+    out.push(fit_line(Line::from(head), w));
+    if let Some(r) = result {
+        let shown = if app.show_thinking { lines_all } else { lines_all.min(3) };
+        for (i, l) in r.text.lines().take(shown).enumerate() {
+            let lead = if i == 0 && !r.tool_ok {
+                Span::styled("  ✗ ", Style::default().fg(Color::Red))
+            } else {
+                Span::raw("    ")
+            };
+            out.push(fit_line(Line::from(vec![lead, Span::styled(l.to_string(), Style::default().fg(DIM))]), w));
+        }
+    }
+    out
+}
+
 /// "Slide into cursor" delete animation (sober): no ghost letters, only
 /// the gap they leave, which closes one column at a time on an ease-out
 /// curve, so the text after the cursor glides back into place.
@@ -2640,5 +2834,157 @@ mod tests {
         assert!(gap(0.5) < 4 && gap(0.5) > 0);
         assert_eq!(gap(1.0), 0);
         assert!(ghost_spans("abcd", 0.3).iter().all(|s| s.content.trim().is_empty()));
+    }
+}
+
+#[cfg(test)]
+mod tool_view_tests {
+    use crate::app::{App, Msg, Role, Screen};
+    use crate::config::Config;
+    use crate::model::{Backend, Model};
+    use crate::tools::ToolCall;
+    use ratatui::{backend::TestBackend, Terminal};
+    use serde_json::json;
+
+    fn app() -> App {
+        crate::paths::use_test_root("ui-tools");
+        let m = Model {
+            name: "t".into(),
+            label: "Test Model".into(),
+            size: String::new(),
+            backend: Backend::LlamaCpp,
+            path: "/nonexistent".into(),
+            mmproj: None,
+            port: 1,
+            ctx: None,
+            threads: Some(1),
+            unit: None,
+            note: None,
+            tools: true,
+        };
+        let mut a = App::bare(Config::default(), vec![m], vec![("".into(), false)]);
+        a.enter_chat(0);
+        a.screen = Screen::Chat;
+        a
+    }
+
+    /// The whole screen as text, one row per line.
+    fn screen(a: &App) -> String {
+        let mut t = Terminal::new(TestBackend::new(100, 60)).unwrap();
+        t.draw(|f| super::draw(f, a)).unwrap();
+        let buf = t.backend().buffer();
+        (0..buf.area.height)
+            .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// One shell call answered with `lines` lines of output.
+    fn tool_chat(lines: usize) -> App {
+        let mut a = app();
+        let mut asst = Msg::new(Role::Assistant, "");
+        asst.calls = vec![ToolCall { id: "c1".into(), name: "shell".into(), args: json!({"cmd": "ls"}) }];
+        a.msgs.push(asst);
+        let body: Vec<String> = (0..lines).map(|i| format!("out{i}")).collect();
+        let mut t = Msg::new(Role::Tool, body.join("\n"));
+        t.tool_id = Some("c1".into());
+        t.tool_name = "shell".into();
+        t.tool_ok = true;
+        a.msgs.push(t);
+        a
+    }
+
+    #[test]
+    fn tool_line_collapsed() {
+        let a = tool_chat(10);
+        let s = screen(&a);
+        assert!(s.contains("⚙ shell  ls"), "{s}");
+        assert!(s.contains("out0"), "first result line shown");
+        let shown = (0..10).filter(|i| s.contains(&format!("out{i}"))).count();
+        assert!(shown <= 3, "collapsed shows {shown} lines");
+    }
+
+    #[test]
+    fn tool_line_expanded_with_ctrl_o() {
+        let mut a = tool_chat(10);
+        a.show_thinking = true;
+        let s = screen(&a);
+        let shown = (0..10).filter(|i| s.contains(&format!("out{i}"))).count();
+        assert_eq!(shown, 10, "{s}");
+    }
+
+    /// The screen at a given width, with the mode and the folder set.
+    fn info_at(width: u16, mode: crate::app::ChatMode, used: bool) -> String {
+        let mut a = app();
+        a.mode = mode;
+        a.models[0].label = "Qwen3.6 35B-A3B abliterated".into();
+        if used {
+            // after answers: speed and context are shown too
+            a.last_tps = Some(39.1);
+            a.last_ctx = Some(12_000);
+            a.ctx_size = Some(32_768);
+        }
+        a.tool_ctx.cwd = std::path::PathBuf::from("/opt/lairz-demo-folder");
+        let mut t = Terminal::new(TestBackend::new(width, 60)).unwrap();
+        t.draw(|f| super::draw(f, &a)).unwrap();
+        let buf = t.backend().buffer();
+        let last = (0..buf.area.width).map(|x| buf[(x, buf.area.height - 1)].symbol()).collect::<String>();
+        last
+    }
+
+    #[test]
+    fn info_line_shows_cwd_on_wide_screen() {
+        let line = info_at(140, crate::app::ChatMode::Ask, false);
+        assert!(line.contains("lairz-demo-folder"), "{line}");
+        assert!(line.contains("▶ ask"), "{line}");
+    }
+
+    #[test]
+    fn info_line_drops_cwd_first_on_narrow_screen() {
+        let line = info_at(60, crate::app::ChatMode::Ask, false);
+        assert!(!line.contains("lairz-demo-folder"), "{line}");
+        assert!(line.contains("ask"), "mode word stays: {line}");
+    }
+
+    #[test]
+    fn info_line_full_chat_at_140_drops_cwd_for_room() {
+        // speed + context + the key hint fill 140 columns: the folder goes first
+        let line = info_at(140, crate::app::ChatMode::Ask, true);
+        assert!(!line.contains("lairz-demo-folder"), "{line}");
+        assert!(line.contains("▶ ask") && line.contains("39.1 t/s"), "{line}");
+    }
+
+    #[test]
+    fn failed_tool_gets_red_cross() {
+        let mut a = tool_chat(2);
+        a.msgs.last_mut().unwrap().tool_ok = false;
+        let s = screen(&a);
+        assert!(s.contains("✗ out0"), "{s}");
+    }
+
+    fn asking(always: bool) -> App {
+        let mut a = app();
+        a.convo.approval = Some(crate::convo::Approval {
+            call: ToolCall { id: "c1".into(), name: "shell".into(), args: json!({"cmd": "cargo test"}) },
+            reason: always.then(|| "always asks: shell".to_string()),
+            always,
+        });
+        a
+    }
+
+    #[test]
+    fn popup_always_shows_two_options() {
+        let s = screen(&asking(true));
+        assert!(s.contains("allow this one"), "{s}");
+        assert!(s.contains("tell it what to do"), "{s}");
+        assert!(!s.contains("for this chat"), "{s}");
+    }
+
+    #[test]
+    fn popup_normal_shows_four() {
+        let s = screen(&asking(false));
+        for opt in ["allow this one", "allow for this task", "allow for this chat", "tell it what to do"] {
+            assert!(s.contains(opt), "missing {opt}: {s}");
+        }
     }
 }

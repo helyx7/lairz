@@ -21,6 +21,8 @@ pub enum Role {
     User,
     Assistant,
     System,
+    /// result of a tool call (sent back to the model with its id)
+    Tool,
 }
 
 pub struct Msg {
@@ -36,11 +38,31 @@ pub struct Msg {
     pub started: std::time::Instant,
     /// attached picture as a `data:` URL (user messages, /image)
     pub image: Option<String>,
+    /// tool calls this assistant message made
+    pub calls: Vec<crate::tools::ToolCall>,
+    /// Tool messages: the id of the call this is the result of
+    pub tool_id: Option<String>,
+    /// Tool messages: the tool's name ("error" for a note about a bad call)
+    pub tool_name: String,
+    /// Tool messages: the tool finished without error
+    pub tool_ok: bool,
 }
 
 impl Msg {
     pub fn new(role: Role, text: impl Into<String>) -> Msg {
-        Msg { role, text: text.into(), plan: false, thinking: String::new(), think_ms: None, started: std::time::Instant::now(), image: None }
+        Msg {
+            role,
+            text: text.into(),
+            plan: false,
+            thinking: String::new(),
+            think_ms: None,
+            started: std::time::Instant::now(),
+            image: None,
+            calls: Vec::new(),
+            tool_id: None,
+            tool_name: String::new(),
+            tool_ok: true,
+        }
     }
 }
 
@@ -209,8 +231,14 @@ pub struct App {
     pub esc_at: Option<std::time::Instant>,
     /// what the armed Esc is for: true = interrupt an answer, false = leave the chat
     pub esc_for_stream: bool,
-    /// plan / build
+    /// permission mode (saved per profile)
     pub mode: ChatMode,
+    /// tools: the working folder and the shell they run in
+    pub tool_ctx: crate::tools::ToolCtx,
+    /// the agent loop: queued calls, approval, running tool, grants
+    pub convo: crate::convo::Convo,
+    /// popup state of the approval question
+    pub approval_ui: crate::convo::ApprovalUi,
     /// centered picker over the chat (/model, /effort, /profile, /export)
     pub picker: Option<Picker>,
     /// Ctrl-O: show the full thinking of every answer
@@ -293,27 +321,40 @@ pub fn trailing_digits(title: &str) -> usize {
     if d == title.chars().count() { 0 } else { d }
 }
 
-/// Chat mode (Shift+Tab cycles), like Claude Code / opencode.
+/// Permission mode (Shift+Tab cycles), like Claude Code / Codex.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChatMode {
-    /// normal answers
-    Build,
-    /// the model is asked for a step-by-step plan instead of the final result
+    /// read-only tools; the model is asked for a plan
     Plan,
+    /// every tool that changes something asks first
+    Ask,
+    /// file edits run without asking; shell + server restarts ask
+    AutoEdit,
+    /// nothing asks except the always-ask list
+    Full,
 }
 
 impl ChatMode {
+    pub const ALL: [ChatMode; 4] = [ChatMode::Plan, ChatMode::Ask, ChatMode::AutoEdit, ChatMode::Full];
+
     pub fn next(self) -> ChatMode {
         match self {
-            ChatMode::Build => ChatMode::Plan,
-            ChatMode::Plan => ChatMode::Build,
+            ChatMode::Plan => ChatMode::Ask,
+            ChatMode::Ask => ChatMode::AutoEdit,
+            ChatMode::AutoEdit => ChatMode::Full,
+            ChatMode::Full => ChatMode::Plan,
         }
     }
     pub fn name(self) -> &'static str {
         match self {
-            ChatMode::Build => "build",
             ChatMode::Plan => "plan",
+            ChatMode::Ask => "ask",
+            ChatMode::AutoEdit => "auto",
+            ChatMode::Full => "full",
         }
+    }
+    pub fn parse(s: &str) -> Option<ChatMode> {
+        ChatMode::ALL.into_iter().find(|m| m.name() == s.trim())
     }
 }
 
@@ -326,6 +367,7 @@ pub enum PickKind {
     Profile,
     Export,
     Skill,
+    Mode,
 }
 
 /// A model server that is still loading (chat screen).
@@ -524,8 +566,8 @@ pub const COMMANDS: &[Command] = &[
     Command { name: "/clear", aliases: &["/new"], args: "", desc: "clear the conversation" },
     Command { name: "/menu", aliases: &["/home", "/back"], args: "", desc: "back to the main menu" },
     Command { name: "/model", aliases: &["/models"], args: "[n|name]", desc: "switch model (no arg: list)" },
-    Command { name: "/plan", aliases: &[], args: "", desc: "plan mode (step-by-step plans)" },
-    Command { name: "/build", aliases: &[], args: "", desc: "build mode (normal answers)" },
+    Command { name: "/mode", aliases: &[], args: "[plan|ask|auto|full]", desc: "permission mode: plan | ask | auto | full" },
+    Command { name: "/cd", aliases: &[], args: "<dir>", desc: "set the folder the tools work in" },
     Command { name: "/copy", aliases: &[], args: "", desc: "copy the last answer" },
     Command { name: "/retry", aliases: &[], args: "", desc: "ask the last question again" },
     Command { name: "/undo", aliases: &[], args: "", desc: "remove the last exchange" },
@@ -612,6 +654,7 @@ impl App {
         };
         if prof_err.is_none() {
             p.settings.apply(&mut self.cfg);
+            self.mode = ChatMode::parse(&self.cfg.mode).unwrap_or(ChatMode::Plan);
         }
         self.models = crate::model::registry_at(&crate::profile::models_path(&slug));
         // sizes computed once per load (fast, no `du`)
@@ -680,6 +723,12 @@ impl App {
     /// and by tests.
     pub fn bare(cfg: Config, models: Vec<Model>, sizes: Vec<(String, bool)>) -> Self {
         let running = vec![false; models.len()];
+        let mode = ChatMode::parse(&cfg.mode).unwrap_or(ChatMode::Plan);
+        let tool_ctx = crate::tools::ToolCtx {
+            cwd: std::env::current_dir().unwrap_or_else(|_| dirs::home_dir().unwrap_or_default()),
+            shell: crate::tools::resolve_shell(&cfg.shell),
+            ..Default::default()
+        };
         App {
             cfg,
             models,
@@ -731,7 +780,10 @@ impl App {
             blink_epoch: std::time::Instant::now(),
             esc_at: None,
             esc_for_stream: false,
-            mode: ChatMode::Build,
+            mode,
+            tool_ctx,
+            convo: Default::default(),
+            approval_ui: Default::default(),
             picker: None,
             show_thinking: false,
             anim_epoch: std::time::Instant::now(),
@@ -850,7 +902,7 @@ impl App {
 
     /// Send the current input as a chat turn (starts streaming).
     pub fn send(&mut self) {
-        if self.streaming {
+        if self.busy() {
             return;
         }
         if self.loading.as_ref().is_some_and(|l| !l.failed) {
@@ -872,8 +924,33 @@ impl App {
         um.plan = self.mode == ChatMode::Plan;
         um.image = self.pending_image.take().map(|(_, url)| url);
         self.msgs.push(um);
-        self.msgs.push(Msg::new(Role::Assistant, String::new()));
+        self.continue_stream();
+    }
 
+    /// Ask the model for its next answer. After a tool round this sends no
+    /// new user message: the tool results are already in `msgs`.
+    pub fn continue_stream(&mut self) {
+        self.msgs.push(Msg::new(Role::Assistant, String::new()));
+        self.start_stream();
+    }
+
+    fn start_stream(&mut self) {
+        let (body, chars) = self.build_request();
+        self.req_chars = chars;
+        let port = self.models[self.chat_model].port;
+        let url = format!("http://127.0.0.1:{port}/v1/chat/completions");
+        self.rx = Some(stream::spawn(url, body.to_string()));
+        self.streaming = true;
+    }
+
+    /// The request body the next answer is asked with.
+    pub fn request_body(&self) -> String {
+        self.build_request().0.to_string()
+    }
+
+    /// The chat request from `msgs` (system note, history, tool calls and
+    /// results) and the number of characters sent.
+    fn build_request(&self) -> (serde_json::Value, usize) {
         // build OpenAI messages from history (skip system markers)
         let mut arr: Vec<serde_json::Value> = Vec::new();
         // one system message only: some chat templates (Qwen) reject a
@@ -893,14 +970,29 @@ impl App {
         }
         arr.push(serde_json::json!({"role": "system", "content": sys.join("\n\n---\n\n")}));
         for m in &self.msgs {
-            let role = match m.role {
-                Role::User => "user",
-                Role::Assistant => "assistant",
+            match m.role {
                 Role::System => continue,
-            };
+                Role::Tool => {
+                    if let Some(id) = &m.tool_id {
+                        arr.push(serde_json::json!({"role": "tool", "tool_call_id": id, "content": m.text}));
+                    }
+                    continue;
+                }
+                Role::User | Role::Assistant => {}
+            }
+            if m.role == Role::Assistant && !m.calls.is_empty() {
+                let calls: Vec<serde_json::Value> = m
+                    .calls
+                    .iter()
+                    .map(|c| serde_json::json!({"id": c.id, "type": "function", "function": {"name": c.name, "arguments": c.args.to_string()}}))
+                    .collect();
+                arr.push(serde_json::json!({"role": "assistant", "content": m.text, "tool_calls": calls}));
+                continue;
+            }
             if m.text.is_empty() {
                 continue;
             }
+            let role = if m.role == Role::User { "user" } else { "assistant" };
             match &m.image {
                 Some(url) => arr.push(serde_json::json!({"role": role, "content": [
                     {"type": "text", "text": m.text},
@@ -910,7 +1002,7 @@ impl App {
             }
         }
         let chars = |c: &serde_json::Value| c.as_str().or_else(|| c[0]["text"].as_str()).map_or(0, |c| c.chars().count());
-        self.req_chars = arr.iter().map(|m| chars(&m["content"])).sum();
+        let n_chars = arr.iter().map(|m| chars(&m["content"])).sum();
         let model = &self.models[self.chat_model];
         let mut body = serde_json::json!({
             "model": model.name,
@@ -920,18 +1012,26 @@ impl App {
             "temperature": self.cfg.temp,
         });
         add_reasoning(&mut body, &self.cfg);
-        let body = body.to_string();
-        let url = format!("http://127.0.0.1:{}/v1/chat/completions", model.port);
-        self.rx = Some(stream::spawn(url, body));
-        self.streaming = true;
+        if model.tools {
+            body["tools"] = self.tool_schemas();
+        }
+        (body, n_chars)
     }
 
     /// Drain streaming tokens into the last assistant message.
     pub fn drain_stream(&mut self) {
         let mut done = false;
+        let mut failed = false;
         if let Some(rx) = &self.rx {
             while let Ok(ev) = rx.try_recv() {
                 match ev {
+                    stream::Ev::ToolCalls(calls) => {
+                        if let Some(last) = self.msgs.last_mut() {
+                            last.calls = calls.clone();
+                        }
+                        self.convo.queue.extend(calls);
+                    }
+                    stream::Ev::BadCall(e) => self.convo.bad_pending = Some(e),
                     stream::Ev::Token(t) => {
                         self.thinking = false;
                         if let Some(last) = self.msgs.last_mut() {
@@ -963,6 +1063,7 @@ impl App {
                         let port = self.models.get(self.chat_model).map_or(0, |m| m.port);
                         self.msgs.push(Msg::new(Role::System, friendly_err(&e, port)));
                         done = true;
+                        failed = true;
                         break;
                     }
                 }
@@ -970,6 +1071,11 @@ impl App {
         }
         if done {
             self.finish_answer();
+            if failed {
+                self.end_loop(); // a broken connection ends the task
+            } else {
+                self.answer_done();
+            }
         }
     }
 
@@ -1002,13 +1108,37 @@ impl App {
             "/keys" => {
                 self.help_open = true;
             }
-            "/plan" => {
-                self.mode = ChatMode::Plan;
-                self.toast("✓ plan mode");
+            "/mode" => {
+                if arg.is_empty() {
+                    let idx = ChatMode::ALL.iter().position(|m| *m == self.mode).unwrap_or(0);
+                    self.open_picker(PickKind::Mode, idx);
+                } else {
+                    match ChatMode::parse(arg) {
+                        Some(m) => self.set_mode(m),
+                        None => {
+                            let names: Vec<&str> = ChatMode::ALL.iter().map(|m| m.name()).collect();
+                            self.sys(format!("mode: {} (try: /mode {})", arg, names.join(" | ")));
+                        }
+                    }
+                }
             }
-            "/build" => {
-                self.mode = ChatMode::Build;
-                self.toast("✓ build mode");
+            "/cd" => {
+                if self.busy() {
+                    self.sys("wait for the running tool to finish".into());
+                } else if arg.is_empty() {
+                    let cwd = tilde(&self.tool_ctx.cwd);
+                    self.sys(format!("cwd: {cwd}"));
+                } else {
+                    let path = crate::tools::resolve_path(arg, &self.tool_ctx);
+                    match path.canonicalize() {
+                        Ok(dir) if dir.is_dir() => {
+                            let shown = tilde(&dir);
+                            self.tool_ctx.cwd = dir;
+                            self.sys(format!("cwd: {shown}"));
+                        }
+                        _ => self.sys(format!("cd: {} is not a folder", arg)),
+                    }
+                }
             }
             "/profile" => {
                 if arg.is_empty() {
@@ -1269,6 +1399,7 @@ impl App {
             Some(PickKind::Effort) => EFFORT_ROWS,
             Some(PickKind::Profile) => self.prof_list.len() + 1, // + "manage profiles…"
             Some(PickKind::Skill) => self.skill_list.len() + 1, // "none" first
+            Some(PickKind::Mode) => ChatMode::ALL.len(),
             _ => 0,
         }
     }
@@ -1304,6 +1435,11 @@ impl App {
             PickKind::Skill => {
                 let s = p.idx.checked_sub(1).and_then(|i| self.skill_list.get(i).cloned());
                 self.set_skill(s);
+            }
+            PickKind::Mode => {
+                if let Some(m) = ChatMode::ALL.get(p.idx) {
+                    self.set_mode(*m);
+                }
             }
             PickKind::Export => match self.export(p.input.trim()) {
                 Ok(path) => {
@@ -1347,7 +1483,7 @@ impl App {
             match m.role {
                 Role::User => out.push_str(&format!("\n## You\n\n{}\n", m.text)),
                 Role::Assistant => out.push_str(&format!("\n## {label}\n\n{}\n", m.text)),
-                Role::System => {}
+                Role::System | Role::Tool => {}
             }
         }
         out
@@ -1392,7 +1528,7 @@ impl App {
         by_name.chain(by_alias).collect()
     }
 
-    fn sys(&mut self, text: String) {
+    pub(crate) fn sys(&mut self, text: String) {
         self.msgs.push(Msg::new(Role::System, text));
         self.scroll_top = None; // show the new system line
     }
@@ -1602,14 +1738,22 @@ impl App {
 
     /// Shift+Tab: next chat mode.
     pub fn cycle_mode(&mut self) {
-        self.mode = self.mode.next();
-        let m = self.mode.name();
-        self.toast(format!("✓ {m} mode"));
+        let next = self.mode.next();
+        self.set_mode(next);
+    }
+
+    /// Change the permission mode and remember it in the profile. Full is
+    /// saved as auto, so a restart never starts in full.
+    pub fn set_mode(&mut self, m: ChatMode) {
+        self.mode = m;
+        self.cfg.mode = if m == ChatMode::Full { "auto".into() } else { m.name().into() };
+        self.cfg.save();
+        self.toast(format!("✓ {} mode", m.name()));
     }
 
     /// The answer ended (done, error or interrupt): close the thinking
     /// phase and reset the stream state.
-    fn finish_answer(&mut self) {
+    pub(crate) fn finish_answer(&mut self) {
         let mut out_chars = None;
         let mut acts = Vec::new();
         if let Some(m) = self.msgs.iter_mut().rev().find(|m| m.role == Role::Assistant) {
@@ -1710,7 +1854,7 @@ impl App {
 
     /// Waiting for the second Esc (for what is happening now)?
     pub fn esc_armed(&self) -> bool {
-        self.esc_at.is_some_and(|t| t.elapsed().as_millis() < ESC_WINDOW_MS) && self.esc_for_stream == self.streaming
+        self.esc_at.is_some_and(|t| t.elapsed().as_millis() < ESC_WINDOW_MS) && self.esc_for_stream == self.busy()
     }
 
     /// Esc in chat. Always two presses within 3 s: while answering the
@@ -1721,7 +1865,7 @@ impl App {
     pub fn chat_esc(&mut self) -> bool {
         if self.esc_armed() {
             self.esc_at = None;
-            if self.streaming {
+            if self.busy() {
                 self.stop_stream();
             } else {
                 self.screen = Screen::Menu;
@@ -1729,7 +1873,7 @@ impl App {
             true
         } else {
             self.esc_at = Some(std::time::Instant::now());
-            self.esc_for_stream = self.streaming;
+            self.esc_for_stream = self.busy();
             false
         }
     }
@@ -1737,10 +1881,13 @@ impl App {
     /// Stop the answer being generated. Dropping the receiver ends the
     /// worker thread, which closes the HTTP stream so the server stops too.
     pub fn stop_stream(&mut self) {
-        if !self.streaming {
+        if !self.busy() {
             return;
         }
-        self.finish_answer();
+        if self.streaming {
+            self.finish_answer();
+        }
+        self.stop_loop(); // also stops a running tool and forgets the queue
         self.sys("interrupted".into());
     }
 
@@ -2243,6 +2390,7 @@ mod tests {
             threads: Some(1),
             unit: None,
             note: None,
+            tools: true,
         };
         let mut a = App::bare(Config::default(), vec![m], vec![("".into(), false)]);
         a.enter_chat(0);
@@ -2609,9 +2757,52 @@ mod tests {
     }
 
     #[test]
+    fn mode_saved_per_profile() {
+        use crate::profile::{self, Profile};
+        let mut a = app();
+        profile::save("work", &Profile::fresh()).unwrap();
+        profile::save("home", &Profile::fresh()).unwrap();
+        // reopen a profile the way the app does: fresh config + load_profile
+        fn reopen(slug: &str) -> App {
+            let mut c = Config::load();
+            c.profile = slug.into();
+            let mut app = App::bare(c, Vec::new(), Vec::new());
+            app.load_profile();
+            app
+        }
+        let stored = |slug: &str| profile::read(slug).unwrap().unwrap().settings.mode;
+
+        a.cfg.profile = "work".into();
+        assert_eq!(reopen("work").mode, ChatMode::Plan, "fresh profile starts in plan");
+        a.set_mode(ChatMode::Ask);
+        assert_eq!(stored("work"), "ask");
+        assert_eq!(reopen("home").mode, ChatMode::Plan, "other profile keeps its own mode");
+        assert_eq!(reopen("work").mode, ChatMode::Ask);
+        a.set_mode(ChatMode::Full);
+        assert_eq!(a.mode, ChatMode::Full, "full stays in this session");
+        assert_eq!(stored("work"), "auto", "full is never remembered");
+        assert_eq!(reopen("work").mode, ChatMode::AutoEdit);
+        a.chat_command("/mode plan");
+        assert_eq!(a.mode, ChatMode::Plan);
+        a.chat_command("/mode");
+        assert_eq!(a.picker.as_ref().unwrap().kind, PickKind::Mode);
+    }
+
+    #[test]
+    fn cd_changes_tool_cwd() {
+        let mut a = app();
+        let dir = std::env::temp_dir();
+        a.chat_command(&format!("/cd {}", dir.display()));
+        assert_eq!(a.tool_ctx.cwd, dir);
+        a.chat_command("/cd /definitely/not/here");
+        assert_eq!(a.tool_ctx.cwd, dir);
+        assert!(a.msgs.last().unwrap().text.contains("not a folder"));
+    }
+
+    #[test]
     fn plan_mode_tags_and_cycles() {
         let mut a = app();
-        assert_eq!(a.mode, ChatMode::Build);
+        a.mode = ChatMode::Full;
         a.cycle_mode();
         assert_eq!(a.mode, ChatMode::Plan);
         a.input = "how?".into();
@@ -2619,11 +2810,14 @@ mod tests {
         let n = a.msgs.len();
         assert!(a.msgs[n - 2].plan);
         a.stop_stream();
-        a.chat_command("/build");
-        assert_eq!(a.mode, ChatMode::Build);
-        a.cycle_mode();
-        a.cycle_mode();
-        assert_eq!(a.mode, ChatMode::Build);
+        a.chat_command("/mode auto");
+        assert_eq!(a.mode, ChatMode::AutoEdit);
+        for want in [ChatMode::Full, ChatMode::Plan, ChatMode::Ask, ChatMode::AutoEdit] {
+            a.cycle_mode();
+            assert_eq!(a.mode, want);
+        }
+        assert_eq!(ChatMode::parse("ask"), Some(ChatMode::Ask));
+        assert_eq!(ChatMode::parse("build"), None);
     }
 
     #[test]

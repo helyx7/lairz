@@ -1,5 +1,5 @@
 # MAP — LairZ
-Updated: 2026-11-29 (v1.17.0.0: macOS port + review fixes)
+Updated: 2026-12-09 (v1.18.0.0: tools, agent loop, permission modes)
 
 ## What it is
 Rust + ratatui TUI to chat with local llama.cpp models, start/stop their systemd user servers, and show GPU/usage stats. Binary `lairz` (was Zoko57).
@@ -18,6 +18,14 @@ Rust + ratatui TUI to chat with local llama.cpp models, start/stop their systemd
 - `src/setup.rs` — setup wizard (FirstRun/New modes), profile manager, alias install
 - `src/stream.rs` — background SSE worker, `Ev` events (tokens, reasoning, usage, speed)
 - `src/chat.rs` — older plain-terminal HTTP chat loop + themed header
+- `src/convo.rs` — agent loop state: message queue, grants (1/2/3 scopes), bad-call counter, pending approval, running tool
+- `src/tools/mod.rs` — tool registry: names, JSON schemas, dispatch to runners
+- `src/tools/exec.rs` — `shell` (uses config `shell`), `read`, `write`, `edit`, `todo`
+- `src/tools/search.rs` — `ls`, `glob`, `grep`
+- `src/tools/web.rs` — `web_fetch`
+- `src/tools/guard.rs` — permission check per mode + always-ask list (`always_ask` in config)
+- `src/tools/parse.rs` — streamed tool-call parsing and repair of broken JSON arguments
+- `src/tools/fake.rs` — fake llama-server (SSE) for tests + `lairz fake-server` debug subcommand
 - `src/backend.rs` — builds the command to launch a model (llama.cpp / python / vllm)
 - `src/model.rs` — `Model`, `Backend`, reads `models.toml`
 - `src/profile.rs` — profiles (max 3): `profiles/<slug>/{profile.toml,models.toml}`; `read()` returns parse errors, `ensure()` never overwrites an existing profile.toml
@@ -44,6 +52,10 @@ Rust + ratatui TUI to chat with local llama.cpp models, start/stop their systemd
 
 ## Where to change things
 - new slash command → `Command` list in `src/app.rs`, handler in `src/main.rs` `handle_chat_key`
+- new tool → schema in `src/tools/mod.rs`, runner in `exec.rs` / `search.rs` / `web.rs`
+- permission rule (what asks in which mode) → `src/tools/guard.rs`
+- agent loop behaviour (queueing, retries, bad calls, when a turn ends) → `src/convo.rs`
+- approval popup (look) → `src/ui.rs`; its keys (1-4, esc) → `src/main.rs`
 - what is sent to the model (system notes, memory, skill, image) → `App::send` in `src/app.rs`
 - keys on menu/settings/stats → `handle_key` in `src/main.rs`
 - a screen's look → `src/ui.rs` (detail panel beside the list on wide windows, under it on tall narrow ones: `panel_layout` + `draw_side` / `draw_below`; menus: `draw_menu` / `menu_detail`, `draw_settings` + `setting_help`; profiles: `profile_detail` in `src/setup.rs`; long lines: `fit_line`, keys: `keys_lines`)

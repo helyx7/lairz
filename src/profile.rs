@@ -30,6 +30,8 @@ pub struct Settings {
     pub reasoning: String,
     pub color: String,
     pub last_model: String,
+    /// permission mode: plan | ask | auto (full is saved as auto)
+    pub mode: String,
 }
 
 impl Default for Settings {
@@ -48,6 +50,7 @@ impl Settings {
             reasoning: c.reasoning.clone(),
             color: c.color.clone(),
             last_model: c.last_model.clone(),
+            mode: c.mode.clone(),
         }
     }
 
@@ -59,6 +62,7 @@ impl Settings {
         c.reasoning = self.reasoning.clone();
         c.color = self.color.clone();
         c.last_model = self.last_model.clone();
+        c.mode = self.mode.clone();
     }
 }
 
