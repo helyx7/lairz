@@ -248,6 +248,8 @@ pub struct App {
     pub tool_ctx: crate::tools::ToolCtx,
     /// the agent loop: queued calls, approval, running tool, grants
     pub convo: crate::convo::Convo,
+    /// MCP servers of this run (empty unless `mcp.toml` exists)
+    pub mcp: crate::mcp::Manager,
     /// secrets seen in tool results this chat (web_fetch refuses URLs with them)
     pub secrets_seen: Vec<String>,
     /// popup state of the approval question
@@ -599,6 +601,7 @@ pub const COMMANDS: &[Command] = &[
     Command { name: "/profile", aliases: &["/profiles"], args: "[n|name]", desc: "profiles (no arg: manager)" },
     Command { name: "/keys", aliases: &["/shortcuts"], args: "", desc: "keyboard shortcuts" },
     Command { name: "/skills", aliases: &["/skill"], args: "[name|off|import]", desc: "use a skill in this chat (no arg: picker)" },
+    Command { name: "/mcp", aliases: &[], args: "[restart <name>]", desc: "MCP servers: status, restart" },
     Command { name: "/exit", aliases: &["/quit"], args: "", desc: "leave chat (back to menu)" },
 ];
 
@@ -625,6 +628,29 @@ pub fn friendly_err(e: &str, port: u16) -> String {
     }
 }
 
+/// The `/mcp` text: one line per server, its error under it, or where to add servers.
+pub fn mcp_report(rows: &[crate::mcp::Row]) -> String {
+    use crate::mcp::Status;
+    if rows.is_empty() {
+        return format!("no MCP servers · add them in {}", tilde(&crate::mcp::config_path()));
+    }
+    let mut t = String::from("MCP servers");
+    for r in rows {
+        let (state, err) = match &r.status {
+            Status::Starting => ("starting", None),
+            Status::Ready { .. } => ("ready", None),
+            Status::Error(e) => ("error", Some(e.as_str())),
+            Status::Disabled => ("disabled", None),
+        };
+        t.push_str(&format!("\n  {:<12} {:<9} tools: {} (allowed {})", r.name, state, r.tools, r.allowed));
+        if let Some(e) = err {
+            t.push_str(&format!("\n      {e}"));
+        }
+    }
+    t.push_str("\n  /mcp restart <name> restarts one");
+    t
+}
+
 /// Look a typed command (name or alias) up in `COMMANDS`.
 pub fn find_command(typed: &str) -> Option<&'static Command> {
     COMMANDS.iter().find(|c| c.name == typed || c.aliases.contains(&typed))
@@ -648,6 +674,11 @@ impl App {
         let prof = app.toast.take().map(|(m, _)| m);
         for m in start_toasts(app.cfg.load_err.as_deref(), prof) {
             app.queue_toast(m);
+        }
+        // MCP servers start in the background; a broken mcp.toml is one more toast
+        app.mcp = crate::mcp::Manager::from_disk();
+        if let Some(e) = app.mcp.load_error() {
+            app.queue_toast(e);
         }
         if app.cfg.update_check != "off" {
             app.update_rx = Some(crate::update::spawn_check());
@@ -804,6 +835,7 @@ impl App {
             mode,
             tool_ctx,
             convo: Default::default(),
+            mcp: Default::default(),
             secrets_seen: Vec::new(),
             approval_ui: Default::default(),
             picker: None,
@@ -989,6 +1021,10 @@ impl App {
                 &crate::memory::load(&crate::memory::profile_path(&self.cfg.profile)),
             ));
         }
+        // the shared brain pointer: its own rule, not the memory setting
+        if let Some(n) = self.mcp.brain_note() {
+            sys.push(n);
+        }
         if self.cfg.pc_info {
             sys.push(crate::sysinfo::spec_note()); // cached after the first build
         }
@@ -1143,6 +1179,25 @@ impl App {
             }
             "/keys" => {
                 self.help_open = true;
+            }
+            "/mcp" => {
+                let (sub, name) = arg.split_once(char::is_whitespace).map_or((arg, ""), |(a, b)| (a, b.trim()));
+                if sub == "restart" {
+                    if name.is_empty() {
+                        self.sys("usage: /mcp restart <name>".into());
+                    } else if self.convo.running.is_some() {
+                        self.sys("wait for the running tool to finish".into());
+                    } else {
+                        match self.mcp.restart(name) {
+                            Ok(()) => self.sys(format!("restarting {name}…")),
+                            Err(e) => self.sys(e),
+                        }
+                    }
+                } else if arg.is_empty() {
+                    self.sys(mcp_report(&self.mcp.rows()));
+                } else {
+                    self.sys("usage: /mcp  or  /mcp restart <name>".into());
+                }
             }
             "/mode" => {
                 if arg.is_empty() {
@@ -3257,5 +3312,95 @@ mod tests {
         a.picker.as_mut().unwrap().idx = 1 + a.skill_list.iter().position(|s| s.name == "tiny").unwrap();
         a.picker_choose();
         assert_eq!(a.active_skill.as_ref().map(|s| s.name.as_str()), Some("tiny"));
+    }
+
+    use serde_json::{json, Value};
+    use std::time::{Duration, Instant};
+
+    /// An app whose MCP manager runs the given servers; returns once none is starting.
+    fn app_with_mcp(servers: Vec<(&str, crate::mcp::ServerCfg)>, memory: &str) -> App {
+        let mut a = app();
+        a.cfg.memory = memory.into();
+        let mut mc = crate::mcp::McpConfig::default();
+        for (n, c) in servers {
+            mc.servers.insert(n.into(), c);
+        }
+        a.mcp = crate::mcp::Manager::start_all(mc);
+        let t = Instant::now();
+        while a.mcp.statuses().iter().any(|(_, s)| *s == crate::mcp::Status::Starting) {
+            assert!(t.elapsed() < Duration::from_secs(20), "fake server never settled");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        a
+    }
+
+    fn mcp_tool(name: &str) -> Value {
+        json!({"name": name, "description": name, "inputSchema": {"type": "object"}})
+    }
+
+    #[test]
+    fn mcp_command_lists_servers_with_state_and_tools() {
+        let (mut notes, _) = crate::mcp::fake::server_cfg("app-mcp-list", json!({"tools": [mcp_tool("search"), mcp_tool("write_note"), mcp_tool("delete")]}), 5);
+        notes.allowed_tools = vec!["search".into(), "write_note".into()];
+        let off = crate::mcp::ServerCfg { command: "x".into(), enabled: false, ..Default::default() };
+        let broken = crate::mcp::ServerCfg { command: "/nonexistent/lairz-mcp".into(), ..Default::default() };
+        let mut a = app_with_mcp(vec![("notes", notes), ("off", off), ("broken", broken)], "off");
+        a.chat_command("/mcp");
+        let t = &a.msgs.last().unwrap().text;
+        assert!(t.contains("notes") && t.contains("ready") && t.contains("tools: 3 (allowed 2)"), "{t}");
+        assert!(t.contains("off") && t.contains("disabled"), "{t}");
+        assert!(t.contains("broken") && t.contains("error") && t.contains("cannot start"), "{t}");
+    }
+
+    #[test]
+    fn mcp_command_without_servers_says_where_the_config_is() {
+        let mut a = app();
+        a.chat_command("/mcp");
+        let t = &a.msgs.last().unwrap().text;
+        assert!(t.starts_with("no MCP servers · add them in ") && t.ends_with("mcp.toml"), "{t}");
+    }
+
+    #[test]
+    fn mcp_restart_of_unknown_server_says_so() {
+        let mut a = app();
+        a.chat_command("/mcp restart nope");
+        assert!(a.msgs.last().unwrap().text.contains("no MCP server \"nope\""), "{}", a.msgs.last().unwrap().text);
+    }
+
+    /// The one system message of a request, if any.
+    fn system_text(a: &App) -> Option<String> {
+        let body: Value = serde_json::from_str(&a.request_body()).unwrap();
+        let sys: Vec<&Value> = body["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "system").collect();
+        assert!(sys.len() <= 1, "one system message at most");
+        sys.first().map(|m| m["content"].as_str().unwrap_or("").to_string())
+    }
+
+    #[test]
+    fn brain_line_is_in_the_system_message_whatever_memory_is() {
+        for memory in ["off", "auto"] {
+            let (mut cfg, _) = crate::mcp::fake::server_cfg("app-brain", json!({"tools": [mcp_tool("read_note")]}), 5);
+            cfg.hub = Some("Agents/_index.md".into());
+            cfg.read_tools = vec!["read_note".into()];
+            let a = app_with_mcp(vec![("notes", cfg)], memory);
+            let sys = system_text(&a).unwrap_or_else(|| panic!("memory {memory}: no system message"));
+            assert!(sys.contains("Shared second brain: for non-trivial tasks first read \"Agents/_index.md\" with mcp__notes__read_note"), "memory {memory}: {sys}");
+        }
+    }
+
+    #[test]
+    fn no_brain_line_while_the_server_is_not_ready() {
+        let cfg = crate::mcp::ServerCfg { command: "/nonexistent/lairz-mcp".into(), hub: Some("_index.md".into()), ..Default::default() };
+        let a = app_with_mcp(vec![("notes", cfg)], "off");
+        assert!(!system_text(&a).unwrap_or_default().contains("Shared second brain"), "no hub line for a server that is not ready");
+    }
+
+    #[test]
+    fn no_mcp_config_adds_no_system_line() {
+        let mut a = app();
+        a.cfg.memory = "off".into();
+        a.cfg.pc_info = false;
+        a.mode = ChatMode::Full; // plan mode has its own system note
+        assert_eq!(system_text(&a), None, "same request as before: no system message");
+        assert!(!a.request_body().contains("Shared second brain"));
     }
 }

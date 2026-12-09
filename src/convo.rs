@@ -3,6 +3,7 @@
 //! until an answer has no calls. App keeps the messages; this file keeps the
 //! loop state (`Convo`) and the steps that move it along.
 use crate::app::{App, ChatMode, Msg, Role};
+use crate::mcp;
 use crate::tools::guard::{self, Grant, Scope, Verdict};
 use crate::tools::secrets;
 use crate::tools::web;
@@ -196,10 +197,16 @@ pub fn is_loop(history: &[String], next: &str) -> bool {
     loop_period(history, next).is_some()
 }
 
-/// Tool schemas for the request: read-only tools in plan mode.
+/// Tool schemas for the request: built-in tools, then the MCP tools of ready
+/// servers. Plan mode: read-only tools only. No servers: the built-in list alone.
 pub fn schemas_for(app: &App) -> serde_json::Value {
     let shell = app.tool_ctx.shell.file_name().and_then(|n| n.to_str()).unwrap_or("sh");
-    tools::schemas(shell, app.mode == ChatMode::Plan)
+    let plan = app.mode == ChatMode::Plan;
+    let mut all = tools::schemas(shell, plan);
+    if let Some(list) = all.as_array_mut() {
+        list.extend(app.mcp.schemas(plan));
+    }
+    all
 }
 
 impl App {
@@ -309,7 +316,14 @@ impl App {
             self.push_result(call, ToolOut::err("server tools come in a later version"));
             return;
         }
-        let verdict = guard::check(&call, self.mode, &self.tool_ctx, &self.convo.grants, &self.cfg.always_ask);
+        let verdict = if mcp::is_mcp(&call.name) {
+            match self.mcp.rule(&call.name) {
+                Some(rule) => guard::check_mcp(&call, self.mode, &self.convo.grants, &rule),
+                None => Verdict::Refuse(format!("mcp tool `{}` is not available", call.name)),
+            }
+        } else {
+            guard::check(&call, self.mode, &self.tool_ctx, &self.convo.grants, &self.cfg.always_ask)
+        };
         match verdict {
             Verdict::Run => self.spawn_tool(call),
             Verdict::Ask => self.ask(Approval::new(call, None, false, &self.tool_ctx)),
@@ -366,7 +380,10 @@ impl App {
     /// Remember an "allow" choice (not for the always-ask list) and run the call.
     fn allow(&mut self, ap: Approval, scope: Scope) {
         if !ap.always {
-            let key = guard::grant_key(&ap.call, &self.tool_ctx);
+            let key = match self.mcp.rule(&ap.call.name) {
+                Some(rule) => guard::mcp_grant_key(&ap.call, &rule),
+                None => guard::grant_key(&ap.call, &self.tool_ctx),
+            };
             self.convo.grants.push(Grant { tool: ap.call.name.clone(), key, scope });
         }
         self.spawn_tool(ap.call);
@@ -380,8 +397,9 @@ impl App {
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, rx) = channel();
         let (job, flag) = (call.clone(), cancel.clone());
+        let mcp = self.mcp.clone();
         std::thread::spawn(move || {
-            let out = tools::run(&job, &mut ctx, &flag);
+            let out = if mcp::is_mcp(&job.name) { mcp.call(&job.name, &job.args, &flag) } else { tools::run(&job, &mut ctx, &flag) };
             let _ = tx.send((out, ctx));
         });
         self.convo.running = Some(Running { call, rx, cancel, abandoned: false, fallback });
@@ -960,5 +978,131 @@ mod tests {
         let mut a = app();
         a.push_result(call("t0", "shell", json!({"cmd": "cat cfg"})), ToolOut::ok("token: correcthorsebatterystaple\npassword=hunter2"));
         assert_eq!(a.secrets_seen, vec!["correcthorsebatterystaple".to_string()]);
+    }
+
+    /// Wait until no server of `m` is still starting.
+    fn settle(m: &crate::mcp::Manager) {
+        let t = Instant::now();
+        while m.statuses().iter().any(|(_, s)| *s == crate::mcp::Status::Starting) {
+            assert!(t.elapsed() < Duration::from_secs(20), "fake server never settled");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// An app whose MCP manager runs one fake server `notes` (script given), ready on return.
+    fn app_with_notes(tag: &str, script: Value) -> App {
+        let mut a = app();
+        let (mut cfg, _) = crate::mcp::fake::server_cfg(tag, script, 5);
+        cfg.write_tools = vec!["write_note".into()];
+        cfg.path_args = vec!["path".into()];
+        cfg.free_write = vec!["Vault/AI".into()];
+        let mut mc = crate::mcp::McpConfig::default();
+        mc.servers.insert("notes".into(), cfg);
+        a.mcp = crate::mcp::Manager::start_all(mc);
+        settle(&a.mcp);
+        a
+    }
+
+    fn echo_script(extra: Value) -> Value {
+        let mut s = json!({
+            "tools": [
+                {"name": "echo", "description": "echo", "inputSchema": {"type": "object"}},
+                {"name": "search", "description": "search", "inputSchema": {"type": "object"}},
+                {"name": "write_note", "description": "write", "inputSchema": {"type": "object"}}
+            ],
+            "calls": {"echo": {"text": "pong"}, "search": {"text": "found"}, "write_note": {"text": "written"}}
+        });
+        for (k, v) in extra.as_object().unwrap() {
+            s[k] = v.clone();
+        }
+        s
+    }
+
+    #[test]
+    fn no_mcp_servers_means_no_mcp_in_the_request() {
+        let mut a = app();
+        a.mode = ChatMode::Full;
+        let body: Value = serde_json::from_str(&a.request_body()).unwrap();
+        assert!(!body.to_string().contains("mcp__"));
+        let shell = a.tool_ctx.shell.file_name().and_then(|n| n.to_str()).unwrap_or("sh").to_string();
+        assert_eq!(super::schemas_for(&a), crate::tools::schemas(&shell, false), "same schemas as before");
+    }
+
+    #[test]
+    fn mcp_call_runs_and_returns_with_its_tool_call_id() {
+        let dir = temp("mcp-echo");
+        let mut a = app_with_notes("convo-echo", echo_script(json!({})));
+        fresh(&mut a, &dir, ChatMode::Full);
+        answer(&mut a, vec![Ev::ToolCalls(vec![call("m1", "mcp__notes__echo", json!({}))]), Ev::Done]);
+        wait_tools(&mut a);
+        let t = a.msgs.iter().find(|m| m.role == Role::Tool).expect("tool message");
+        assert_eq!(t.tool_id.as_deref(), Some("m1"));
+        assert_eq!(t.tool_name, "mcp__notes__echo");
+        assert!(t.tool_ok);
+        assert_eq!(t.text, "pong");
+        assert!(a.streaming, "result sent back to the model");
+    }
+
+    #[test]
+    fn dead_mcp_server_gives_an_error_result_once() {
+        let dir = temp("mcp-dead");
+        let mut a = app_with_notes("convo-dead", echo_script(json!({"call_mode": {"echo": "exit"}})));
+        fresh(&mut a, &dir, ChatMode::Full);
+        answer(&mut a, vec![Ev::ToolCalls(vec![call("m2", "mcp__notes__echo", json!({}))]), Ev::Done]);
+        wait_tools(&mut a);
+        let outs: Vec<&Msg> = a.msgs.iter().filter(|m| m.role == Role::Tool).collect();
+        assert_eq!(outs.len(), 1, "exactly one result");
+        assert_eq!(outs[0].tool_id.as_deref(), Some("m2"));
+        assert!(!outs[0].tool_ok);
+        assert!(outs[0].text.contains("exited"), "{}", outs[0].text);
+        assert!(matches!(a.mcp.statuses()[0].1, crate::mcp::Status::Error(_)), "server marked as stopped");
+        let body: Value = serde_json::from_str(&a.request_body()).unwrap();
+        let offered: Vec<&Value> = body["tools"].as_array().unwrap().iter().filter(|t| t["function"]["name"].as_str().unwrap_or("").starts_with("mcp__")).collect();
+        assert!(offered.is_empty(), "its tools leave the next request: {offered:?}");
+    }
+
+    #[test]
+    fn plan_mode_offers_only_read_mcp_tools() {
+        let mut a = app();
+        let (mut cfg, _) = crate::mcp::fake::server_cfg("convo-plan", echo_script(json!({})), 5);
+        cfg.read_tools = vec!["search".into()];
+        cfg.write_tools = vec!["write_note".into()];
+        let mut mc = crate::mcp::McpConfig::default();
+        mc.servers.insert("notes".into(), cfg);
+        a.mcp = crate::mcp::Manager::start_all(mc);
+        settle(&a.mcp);
+        a.mode = ChatMode::Plan;
+        let names: Vec<String> = super::schemas_for(&a).as_array().unwrap().iter().map(|t| t["function"]["name"].as_str().unwrap().to_string()).collect();
+        assert_eq!(names.iter().filter(|n| n.starts_with("mcp__")).collect::<Vec<_>>(), vec!["mcp__notes__search"], "{names:?}");
+    }
+
+    #[test]
+    fn mcp_write_outside_asks_and_runs_after_yes() {
+        let dir = temp("mcp-ask");
+        let mut a = app_with_notes("convo-ask", echo_script(json!({})));
+        fresh(&mut a, &dir, ChatMode::AutoEdit);
+        answer(&mut a, vec![Ev::ToolCalls(vec![call("m3", "mcp__notes__write_note", json!({"path": "elsewhere.md"}))]), Ev::Done]);
+        let ap = a.convo.approval.as_ref().expect("asked before running");
+        assert!(ap.call.name.contains("write_note"));
+        assert!(!a.msgs.iter().any(|m| m.role == Role::Tool));
+        a.answer_approval(crate::convo::Choice::Once);
+        wait_tools(&mut a);
+        let t = a.msgs.iter().find(|m| m.role == Role::Tool).expect("tool message");
+        assert_eq!(t.tool_id.as_deref(), Some("m3"));
+        assert_eq!(t.text, "written");
+    }
+
+    #[test]
+    fn esc_during_mcp_call_returns_without_freezing() {
+        let dir = temp("mcp-esc");
+        let mut a = app_with_notes("convo-esc", echo_script(json!({"call_mode": {"echo": "stall"}})));
+        fresh(&mut a, &dir, ChatMode::Full);
+        answer(&mut a, vec![Ev::ToolCalls(vec![call("m4", "mcp__notes__echo", json!({}))]), Ev::Done]);
+        assert!(a.convo.running.is_some(), "the call is running");
+        let t = Instant::now();
+        a.stop_stream();
+        wait_tools(&mut a);
+        assert!(t.elapsed() < Duration::from_secs(5), "abandoned within 5 s, took {:?}", t.elapsed());
+        assert!(!a.streaming, "no new request after the stop");
     }
 }

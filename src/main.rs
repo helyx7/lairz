@@ -12,6 +12,7 @@ mod config;
 mod font;
 mod launchd;
 mod macos;
+mod mcp;
 mod memory;
 mod model;
 mod paths;
@@ -20,6 +21,7 @@ mod loader;
 mod sampler;
 mod server;
 mod setup;
+mod signals;
 mod skills;
 mod sysinfo;
 mod stats;
@@ -94,6 +96,15 @@ fn main() -> io::Result<()> {
                     std::thread::park();
                 }
             }
+            #[cfg(debug_assertions)]
+            "fake-mcp" => {
+                let Some(script) = args.get(2) else {
+                    eprintln!("usage: lairz fake-mcp <script.json>");
+                    return Ok(());
+                };
+                mcp::fake::run(std::path::Path::new(script));
+                return Ok(());
+            }
             "setup" => {}
             _ => {}
         }
@@ -111,6 +122,10 @@ fn main() -> io::Result<()> {
         );
         default_hook(info);
     }));
+
+    // SIGHUP / SIGTERM / SIGINT: quit through the normal path (see signals.rs)
+    signals::install();
+    signals::spawn_watchdog();
 
     // upgrade from Zoko57: copy its config once, keep its `zoko` command
     let migrated = paths::migrate_old();
@@ -134,6 +149,8 @@ fn main() -> io::Result<()> {
         }
     }
     let res = run(&mut term, &mut app);
+    signals::loop_returned(); // the watchdog stands down from here
+    app.mcp.shutdown(); // MCP server process groups go with LairZ
     teardown(&mut term)?;
     res?;
     if app.do_update {
@@ -308,6 +325,10 @@ fn run(term: &mut Term, app: &mut App) -> io::Result<()> {
             run_backend(term, app, idx)?;
             continue;
         }
+        // a stop signal (terminal closed, kill) counts as the q key
+        if signals::stop_requested() {
+            app.quit = true;
+        }
         if app.quit {
             return Ok(());
         }
@@ -355,7 +376,11 @@ fn run(term: &mut Term, app: &mut App) -> io::Result<()> {
         } else {
             1000
         };
-        if event::poll(Duration::from_millis(timeout))? {
+        // wait in short slices so a stop signal ends the loop within ~50 ms
+        let ready = signals::wait_for_input(Duration::from_millis(timeout), signals::stop_requested, |d| {
+            event::poll(d)
+        })?;
+        if ready {
             match event::read()? {
                 Event::Key(k) => {
                     if k.kind != KeyEventKind::Press {
@@ -935,6 +960,23 @@ fn edit_in_editor(term: &mut Term, app: &mut App, path: &std::path::Path) -> io:
 
 /// Leave the alternate screen, run the chat backend with inherited stdio,
 /// wait for it, then re-enter the TUI.
+/// Wait for a launched chat program. A stop signal kills it first, so it does
+/// not outlive LairZ. (Only the direct child: a program that starts its own
+/// children may leave them behind.)
+fn wait_child(c: &mut std::process::Child) {
+    loop {
+        if signals::stop_requested() {
+            let _ = c.kill();
+            let _ = c.wait();
+            return;
+        }
+        match c.try_wait() {
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            _ => return, // finished, or cannot be waited on
+        }
+    }
+}
+
 fn run_backend(term: &mut Term, app: &mut App, idx: usize) -> io::Result<()> {
     use crate::model::Backend;
     let m = app.models[idx].clone();
@@ -954,7 +996,9 @@ fn run_backend(term: &mut Term, app: &mut App, idx: usize) -> io::Result<()> {
                 chat::header(&m, &app.cfg, &app.look.logo);
                 match backend::chat_command(&m, &app.cfg) {
                     Ok(mut c) => {
-                        let _ = c.status();
+                        if let Ok(mut child) = c.spawn() {
+                            wait_child(&mut child);
+                        }
                     }
                     Err(e) => {
                         eprintln!("\n\x1b[1;31m✗ cannot launch {}: {e}\x1b[0m", m.label);
@@ -962,10 +1006,13 @@ fn run_backend(term: &mut Term, app: &mut App, idx: usize) -> io::Result<()> {
                 }
             }
         }
-        print!("\n\x1b[2mpress enter to return…\x1b[0m");
-        let _ = io::stdout().flush();
-        let mut buf = String::new();
-        let _ = io::stdin().read_line(&mut buf);
+        // a stop signal skips the prompt: LairZ is quitting
+        if !signals::stop_requested() {
+            print!("\n\x1b[2mpress enter to return…\x1b[0m");
+            let _ = io::stdout().flush();
+            let mut buf = String::new();
+            let _ = io::stdin().read_line(&mut buf);
+        }
     }
     app.refresh_running();
     *term = setup()?;
