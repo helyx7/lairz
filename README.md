@@ -9,7 +9,7 @@
 </pre>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-1.19.1.0-ee2c2c">
+  <img alt="version" src="https://img.shields.io/badge/version-1.19.2.0-ee2c2c">
   <img alt="rust" src="https://img.shields.io/badge/rust-%E2%89%A51.88-ee2c2c?logo=rust&logoColor=white">
   <img alt="tui" src="https://img.shields.io/badge/TUI-ratatui-8c1818">
   <img alt="platform" src="https://img.shields.io/badge/linux-CachyOS%20%C2%B7%20Arch%20%C2%B7%20Fedora%20%C2%B7%20Debian%20%C2%B7%20NixOS-111111?logo=linux&logoColor=white">
@@ -46,7 +46,7 @@ What a fresh install looks like (default LAIRZ profile, Blood theme, skull; the 
   ████  █  █  ███  █  █  ████     ████▄▄▄▄████
   ▀▀▀▀  ▀  ▀  ▀▀▀  ▀  ▀  ▀▀▀▀     ████████████
                                    ▀▀ ▀▀ ▀▀ ▀▀
-  LAIRZ  ·  local AI model manager  ·  v1.19.1.0
+  LAIRZ  ·  local AI model manager  ·  v1.19.2.0
 
    ▌ 1 ○ Example 8B (edit me)        missing   :8080 llama.cpp
 
@@ -393,6 +393,8 @@ The **permission mode** decides what runs without asking:
 | `full` | nothing asks, except the **always-ask** list (`sudo`, `rm -r`, `git push --force`, `git reset --hard`, package installs, writes outside `$HOME`, secret files) |
 
 When a tool asks, a popup shows the command: `1` allows this one, `2` allows it for this task, `3` for this chat, `4` says no (then type what to do instead). `esc` also means no. Full mode is saved as `auto`, so a restart never starts in full.
+
+**Loop check.** If the model repeats the same calls (the same tool with the same arguments) in a cycle of 1, 2 or 3 calls, three times in a row, LairZ holds the third one and shows a `LOOP?` popup: `1` keep going (clears the count and runs the call), `2` stop the task, `3` tell it what to do instead (your note goes back as the call's result). `esc` stops. This works in every mode, including full. A call that was refused or denied counts too, since a model that keeps retrying a refused call is stuck. `/clear` resets the count.
 
 Settings in `~/.config/lairz/config.toml`:
 

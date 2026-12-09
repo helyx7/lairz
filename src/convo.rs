@@ -7,6 +7,7 @@ use crate::tools::guard::{self, Grant, Scope, Verdict};
 use crate::tools::secrets;
 use crate::tools::web;
 use crate::tools::{self, ToolCall, ToolCtx, ToolOut};
+use serde_json::Value;
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,6 +16,34 @@ use std::sync::Arc;
 
 /// Answers in a row with broken tool calls before the loop gives up.
 const MAX_BAD: u8 = 3;
+
+/// Calls remembered per task for the loop check: enough for a cycle of 3 repeated 3 times.
+const LOOP_WINDOW: usize = 9;
+
+/// A call run this task: its key (see `call_key`) and the call itself.
+pub struct Ran {
+    pub key: String,
+    pub call: ToolCall,
+}
+
+/// A call held by the loop check: the model repeated the same calls 3 times.
+pub struct LoopAsk {
+    /// the call that would have run next
+    pub held: ToolCall,
+    /// the repeated calls, in order (one cycle)
+    pub cycle: Vec<ToolCall>,
+}
+
+/// The user's answer to the loop popup.
+#[derive(Debug, PartialEq, Eq)]
+pub enum LoopChoice {
+    /// clear the history and run the held call
+    Keep,
+    /// stop the task (stop_loop)
+    Stop,
+    /// the note goes back to the model as the held call's result
+    Tell(String),
+}
 
 /// Loop state. Messages stay in `App.msgs`.
 #[derive(Default)]
@@ -33,6 +62,10 @@ pub struct Convo {
     pub round: bool,
     /// the answer that just ended had a broken call: the error text
     pub bad_pending: Option<String>,
+    /// calls run this task, newest last (for the loop check)
+    pub history: Vec<Ran>,
+    /// a call held by the loop check, waiting for the user's answer
+    pub loop_ask: Option<LoopAsk>,
 }
 
 /// A call that needs the user's permission first.
@@ -105,6 +138,9 @@ pub const OPTIONS: [(char, &str); 4] = [
     ('4', "no — tell it what to do instead"),
 ];
 
+/// Option labels of the loop popup, by key.
+pub const LOOP_OPTIONS: [(char, &str); 3] = [('1', "keep going"), ('2', "stop"), ('3', "tell it…")];
+
 /// Keys offered: all four, or only 1 and 4 for the always-ask list.
 pub fn shown_options(always: bool) -> Vec<char> {
     if always { vec!['1', '4'] } else { vec!['1', '2', '3', '4'] }
@@ -121,6 +157,45 @@ pub enum Choice {
     Deny,
 }
 
+/// Key of a call for the loop check: tool name + arguments as canonical JSON
+/// (keys sorted, no spacing). The call id is not part of it.
+pub fn call_key(call: &ToolCall) -> String {
+    format!("{}\n{}", call.name, canonical(&call.args))
+}
+
+/// JSON with object keys sorted at every level.
+fn canonical(v: &Value) -> String {
+    fn sorted(v: &Value) -> Value {
+        match v {
+            Value::Object(m) => {
+                let mut keys: Vec<&String> = m.keys().collect();
+                keys.sort();
+                Value::Object(keys.into_iter().map(|k| (k.clone(), sorted(&m[k]))).collect())
+            }
+            Value::Array(a) => Value::Array(a.iter().map(sorted).collect()),
+            other => other.clone(),
+        }
+    }
+    sorted(v).to_string()
+}
+
+/// Length of the cycle (1, 2 or 3) that `next` closes: the last 3 repeats of
+/// one block of calls, the last one being `next`. `None` if there is none.
+pub fn loop_period(history: &[String], next: &str) -> Option<usize> {
+    let mut full: Vec<&str> = history.iter().map(String::as_str).collect();
+    full.push(next);
+    let n = full.len();
+    (1..=3).find(|&p| {
+        n >= 3 * p && full[n - 3 * p..n - 2 * p] == full[n - 2 * p..n - p] && full[n - 2 * p..n - p] == full[n - p..]
+    })
+}
+
+/// Would `next` be the third repeat of a cycle of 1, 2 or 3 calls?
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn is_loop(history: &[String], next: &str) -> bool {
+    loop_period(history, next).is_some()
+}
+
 /// Tool schemas for the request: read-only tools in plan mode.
 pub fn schemas_for(app: &App) -> serde_json::Value {
     let shell = app.tool_ctx.shell.file_name().and_then(|n| n.to_str()).unwrap_or("sh");
@@ -135,7 +210,11 @@ impl App {
 
     /// A turn is going on: an answer streams, or a tool runs or waits for approval.
     pub fn busy(&self) -> bool {
-        self.streaming || !self.convo.queue.is_empty() || self.convo.approval.is_some() || self.convo.running.is_some()
+        self.streaming
+            || !self.convo.queue.is_empty()
+            || self.convo.approval.is_some()
+            || self.convo.loop_ask.is_some()
+            || self.convo.running.is_some()
     }
 
     /// An answer just ended: find its calls, then run them or end the task.
@@ -190,7 +269,7 @@ impl App {
     /// or an approval is open, then send the results back.
     pub(crate) fn step(&mut self) {
         loop {
-            if self.streaming || self.convo.approval.is_some() || self.convo.running.is_some() {
+            if self.streaming || self.convo.approval.is_some() || self.convo.loop_ask.is_some() || self.convo.running.is_some() {
                 return;
             }
             let Some(call) = self.convo.queue.pop_front() else {
@@ -204,7 +283,23 @@ impl App {
     }
 
     /// Permission check for one call: run it, ask, or answer it with a refusal.
+    /// A call that would be the third repeat of a cycle is held for the loop popup first.
     fn dispatch(&mut self, call: ToolCall) {
+        let key = call_key(&call);
+        let keys: Vec<String> = self.convo.history.iter().map(|r| r.key.clone()).collect();
+        if let Some(period) = loop_period(&keys, &key) {
+            let mut cycle: Vec<ToolCall> = self.convo.history.iter().map(|r| r.call.clone()).collect();
+            cycle.push(call.clone());
+            let cycle = cycle.split_off(cycle.len() - period);
+            self.sys("loop: the model repeated the same calls 3 times, paused".into());
+            self.convo.loop_ask = Some(LoopAsk { held: call, cycle });
+            self.approval_ui = Default::default();
+            return;
+        }
+        self.convo.history.push(Ran { key, call: call.clone() });
+        if self.convo.history.len() > LOOP_WINDOW {
+            self.convo.history.remove(0);
+        }
         if let Some(out) = web::refused(&call.args, &self.secrets_seen) {
             self.push_result(call, out);
             return;
@@ -238,6 +333,32 @@ impl App {
             Choice::Chat => self.allow(ap, Scope::Chat),
             Choice::Tell(note) => self.push_result(ap.call, ToolOut::err(format!("denied by user: {note}"))),
             Choice::Deny => self.push_result(ap.call, ToolOut::err("denied by user")),
+        }
+        self.step();
+    }
+
+    /// The user answered the loop popup.
+    pub fn answer_loop(&mut self, choice: LoopChoice) {
+        if self.convo.loop_ask.is_none() {
+            return;
+        }
+        if choice == LoopChoice::Stop {
+            // stop_loop answers the held call and ends the task
+            self.sys("loop: stopped".into());
+            self.stop_loop();
+            return;
+        }
+        let Some(ask) = self.convo.loop_ask.take() else { return };
+        self.convo.history.clear();
+        match choice {
+            LoopChoice::Tell(note) => {
+                self.sys(format!("loop: told it: {note}"));
+                self.push_result(ask.held, ToolOut::ok(format!("user: {note}")));
+            }
+            _ => {
+                self.sys("loop: kept going".into());
+                self.dispatch(ask.held);
+            }
         }
         self.step();
     }
@@ -324,6 +445,9 @@ impl App {
         if let Some(ap) = self.convo.approval.take() {
             pending.push(ap.call);
         }
+        if let Some(ask) = self.convo.loop_ask.take() {
+            pending.push(ask.held);
+        }
         pending.extend(self.convo.queue.drain(..));
         for call in pending {
             self.push_result(call, ToolOut::err("stopped by user"));
@@ -337,6 +461,7 @@ impl App {
         self.convo.round = false;
         self.convo.bad_pending = None;
         self.convo.bad_calls = 0; // the count is per task
+        self.convo.history.clear(); // so is the loop check
         self.convo.grants.retain(|g| g.scope != Scope::Task);
     }
 }
@@ -353,7 +478,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     use crate::tools::ToolOut;
-    use crate::convo::Running;
+    use crate::convo::{call_key, is_loop, LoopChoice, Running};
     use std::sync::mpsc::channel;
     use std::time::{Duration, Instant};
 
@@ -703,6 +828,131 @@ mod tests {
         a.dispatch(call("w1", "web_fetch", json!({"url": "https://example.com/x"})));
         let t = a.msgs.last().unwrap();
         assert_ne!(t.text, "refused: URL contains a secret from this chat");
+    }
+
+    fn keys(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn loop_table() {
+        let cases: &[(&[&str], &str, bool)] = &[
+            (&[], "A", false),
+            (&["A"], "A", false),                                    // two calls only
+            (&["A", "B"], "A", false),                               // A B A
+            (&["A", "A"], "A", true),                                // A A A
+            (&["A", "B", "A", "B"], "A", false),                     // A B A B A: not yet
+            (&["A", "B", "A", "B", "A"], "B", true),                 // A B A B A B
+            (&["A", "A", "B"], "B", false),                          // A A B B
+            (&["A", "B", "A", "C", "A"], "B", false),                // A B A C A B
+            (&["A", "B", "C", "A", "B", "C", "A", "B"], "C", true),  // A B C x3
+            (&["A", "B", "C", "A", "B", "C"], "A", false),           // only two rounds
+        ];
+        for (history, next, want) in cases {
+            assert_eq!(is_loop(&keys(history), next), *want, "history {history:?} next {next}");
+        }
+    }
+
+    #[test]
+    fn call_key_ignores_id_key_order_and_spacing() {
+        let a = call("c1", "shell", json!({"cmd": "ls", "x": 1}));
+        let b = call("c2", "shell", serde_json::from_str(r#"{ "x" : 1 ,  "cmd":"ls" }"#).unwrap());
+        assert_eq!(call_key(&a), call_key(&b));
+        let c = call("c3", "shell", json!({"cmd": "ls -a", "x": 1}));
+        assert_ne!(call_key(&a), call_key(&c));
+        let d = call("c4", "read", json!({"cmd": "ls", "x": 1}));
+        assert_ne!(call_key(&a), call_key(&d), "tool name is part of the key");
+    }
+
+    #[test]
+    fn loop_is_held_on_the_sixth_call() {
+        let dir = temp("loophold");
+        std::fs::write(dir.join("a.txt"), "AAA\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "BBB\n").unwrap();
+        let mut a = app();
+        fresh(&mut a, &dir, ChatMode::Full);
+        for (i, path) in ["a.txt", "b.txt", "a.txt", "b.txt", "a.txt"].iter().enumerate() {
+            answer(&mut a, vec![Ev::ToolCalls(vec![call(&format!("c{i}"), "read", json!({"path": path}))]), Ev::Done]);
+            wait_tools(&mut a);
+        }
+        assert!(a.convo.loop_ask.is_none(), "five calls: no loop yet");
+        answer(&mut a, vec![Ev::ToolCalls(vec![call("c5", "read", json!({"path": "b.txt"}))]), Ev::Done]);
+        assert!(a.convo.running.is_none(), "sixth call not run");
+        let ask = a.convo.loop_ask.as_ref().expect("loop popup");
+        assert_eq!(ask.held.id, "c5");
+        assert_eq!(ask.cycle.len(), 2, "the repeated pair is shown");
+        assert!(!a.msgs.iter().any(|m| m.tool_id.as_deref() == Some("c5")), "no result yet");
+        assert!(!a.streaming, "nothing sent while held");
+        assert!(a.msgs.iter().any(|m| m.role == Role::System && m.text.contains("loop")), "sys line");
+        assert!(a.busy(), "a held loop keeps the turn busy");
+    }
+
+    #[test]
+    fn loop_keep_going_runs_the_held_call() {
+        let dir = temp("loopkeep");
+        std::fs::write(dir.join("a.txt"), "AAA\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "BBB\n").unwrap();
+        let mut a = app();
+        fresh(&mut a, &dir, ChatMode::Full);
+        for (i, path) in ["a.txt", "b.txt", "a.txt", "b.txt", "a.txt", "b.txt"].iter().enumerate() {
+            answer(&mut a, vec![Ev::ToolCalls(vec![call(&format!("c{i}"), "read", json!({"path": path}))]), Ev::Done]);
+            if i < 5 {
+                wait_tools(&mut a);
+            }
+        }
+        assert!(a.convo.loop_ask.is_some());
+        a.answer_loop(LoopChoice::Keep);
+        assert!(a.convo.loop_ask.is_none(), "popup closed");
+        wait_tools(&mut a);
+        let t = a.msgs.iter().find(|m| m.tool_id.as_deref() == Some("c5")).expect("held call ran");
+        assert!(t.tool_ok && t.text.contains("BBB"), "{}", t.text);
+        assert_eq!(a.convo.history.len(), 1, "history cleared, then the kept call recorded");
+        assert!(a.streaming, "results sent back");
+    }
+
+    #[test]
+    fn loop_stop_ends_the_task() {
+        let dir = temp("loopstop");
+        std::fs::write(dir.join("a.txt"), "AAA\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "BBB\n").unwrap();
+        let mut a = app();
+        fresh(&mut a, &dir, ChatMode::Full);
+        for (i, path) in ["a.txt", "b.txt", "a.txt", "b.txt", "a.txt"].iter().enumerate() {
+            answer(&mut a, vec![Ev::ToolCalls(vec![call(&format!("c{i}"), "read", json!({"path": path}))]), Ev::Done]);
+            wait_tools(&mut a);
+        }
+        answer(&mut a, vec![Ev::ToolCalls(vec![call("c5", "read", json!({"path": "b.txt"}))]), Ev::Done]);
+        a.answer_loop(LoopChoice::Stop);
+        assert!(a.convo.loop_ask.is_none());
+        assert!(a.convo.running.is_none() && a.convo.queue.is_empty() && !a.convo.round, "loop ended");
+        assert!(a.convo.history.is_empty(), "task over");
+        assert!(!a.streaming, "no new request");
+        let t = a.msgs.iter().find(|m| m.tool_id.as_deref() == Some("c5")).expect("held call answered");
+        assert!(!t.tool_ok);
+        assert_eq!(t.text, "stopped by user");
+    }
+
+    #[test]
+    fn loop_tell_sends_the_note_as_the_result() {
+        let dir = temp("looptell");
+        std::fs::write(dir.join("a.txt"), "AAA\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "BBB\n").unwrap();
+        let mut a = app();
+        fresh(&mut a, &dir, ChatMode::Full);
+        for (i, path) in ["a.txt", "b.txt", "a.txt", "b.txt", "a.txt"].iter().enumerate() {
+            answer(&mut a, vec![Ev::ToolCalls(vec![call(&format!("c{i}"), "read", json!({"path": path}))]), Ev::Done]);
+            wait_tools(&mut a);
+        }
+        answer(&mut a, vec![Ev::ToolCalls(vec![call("c5", "read", json!({"path": "b.txt"}))]), Ev::Done]);
+        a.answer_loop(LoopChoice::Tell("use ls instead".into()));
+        assert!(a.convo.loop_ask.is_none());
+        assert!(a.convo.history.is_empty(), "history cleared");
+        let t = a.msgs.iter().find(|m| m.tool_id.as_deref() == Some("c5")).expect("held call answered");
+        assert!(t.tool_ok);
+        assert_eq!(t.text, "user: use ls instead");
+        assert!(a.streaming, "the model gets the note");
+        let body = a.request_body();
+        assert!(body.contains("user: use ls instead"), "note sent to the model");
     }
 
     #[test]
