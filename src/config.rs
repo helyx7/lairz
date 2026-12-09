@@ -38,10 +38,20 @@ pub struct Config {
     pub budget_medium: u32,
     /// send a short sheet about this PC (OS, CPU, GPU, RAM…) to the models
     pub pc_info: bool,
+    /// permission mode: plan | ask | auto | full (full is saved as auto)
+    pub mode: String,
+    /// shell for the shell tool: empty = $SHELL, else the path given
+    pub shell: String,
+    /// tool names that always ask first, even in full mode
+    pub always_ask: Vec<String>,
     /// set when config.toml exists but does not parse: the defaults are used
     /// for this run only and the file is never overwritten (not saved)
     #[serde(skip)]
     pub load_err: Option<String>,
+}
+
+fn default_mode() -> String {
+    "plan".into()
 }
 
 impl Default for Config {
@@ -65,6 +75,9 @@ impl Default for Config {
             budget_low: 1024,
             budget_medium: 8192,
             pc_info: true,
+            mode: default_mode(),
+            shell: String::new(),
+            always_ask: Vec::new(),
             load_err: None,
         }
     }

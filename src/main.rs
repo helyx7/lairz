@@ -3,8 +3,10 @@ mod app;
 mod art;
 mod backend;
 mod chat;
+mod convo;
 mod clipboard;
 mod stream;
+mod tools;
 mod theme;
 mod config;
 mod font;
@@ -78,6 +80,19 @@ fn main() -> io::Result<()> {
                 println!("usage: lairz [setup|update|version|help]   (no args: launch the TUI)");
                 println!("  setup    run the setup wizard again (name, theme, art, launch command)");
                 return Ok(());
+            }
+            #[cfg(debug_assertions)]
+            "fake-server" => {
+                let Some(script) = args.get(2) else {
+                    eprintln!("usage: lairz fake-server <script.json>");
+                    return Ok(());
+                };
+                let port = tools::fake::serve(std::path::PathBuf::from(script));
+                println!("port {port}");
+                io::stdout().flush()?;
+                loop {
+                    std::thread::park();
+                }
             }
             "setup" => {}
             _ => {}
@@ -240,6 +255,8 @@ fn run(term: &mut Term, app: &mut App) -> io::Result<()> {
         if app.streaming {
             app.drain_stream();
         }
+        // a tool running for the agent loop: take its result when it is done
+        app.poll_tools();
 
         // chat: a loading server's progress (and a held message)
         if app.loading.is_some() {
@@ -260,7 +277,7 @@ fn run(term: &mut Term, app: &mut App) -> io::Result<()> {
         // short poll while streaming (smooth tokens) or a toast is up (expiry)
         let timeout = if app.ghost_alive() {
             16 // delete fade-out: ~60 fps
-        } else if app.streaming {
+        } else if app.streaming || app.convo.running.is_some() {
             33 // turning pyramid: ~30 fps
         } else if app.toast_moving() {
             16 // toast sliding: ~60 fps
@@ -335,12 +352,7 @@ fn run(term: &mut Term, app: &mut App) -> io::Result<()> {
                 }
                 // bracketed paste: insert as text so a pasted newline never sends early
                 Event::Paste(text) if app.screen == Screen::Chat && !app.chat_modal && !app.streaming => {
-                    let clean: String = text
-                        .replace("\r\n", "\n")
-                        .chars()
-                        .map(|c| if c == '\n' || c == '\r' || c == '\t' { ' ' } else { c })
-                        .collect();
-                    app.insert_str(&clean);
+                    handle_paste(app, &text);
                 }
                 _ => {}
             }
@@ -353,8 +365,79 @@ fn run(term: &mut Term, app: &mut App) -> io::Result<()> {
     }
 }
 
+/// A paste into the chat. While an approval question is open the paste
+/// goes into its note line if that is open, and is dropped otherwise.
+fn handle_paste(app: &mut App, text: &str) {
+    let clean: String = text
+        .replace("\r\n", "\n")
+        .chars()
+        .map(|c| if c == '\n' || c == '\r' || c == '\t' { ' ' } else { c })
+        .collect();
+    if app.convo.approval.is_some() {
+        if let Some(note) = app.approval_ui.tell.as_mut() {
+            note.push_str(&clean);
+        }
+        return;
+    }
+    app.insert_str(&clean);
+}
+
+/// Approval popup: 1-4 choose, ↑↓ + ⏎ pick, PgUp/PgDn scroll the body, esc = no.
+/// After "4" the keys type the note for the model (⏎ sends, esc goes back).
+fn handle_approval_key(app: &mut App, k: KeyEvent) {
+    use convo::{shown_options, Choice};
+    let Some(always) = app.convo.approval.as_ref().map(|a| a.always) else { return };
+    let opts = shown_options(always);
+    if let Some(text) = app.approval_ui.tell.as_mut() {
+        match k.code {
+            KeyCode::Enter => {
+                let note = text.trim().to_string();
+                let choice = if note.is_empty() { Choice::Deny } else { Choice::Tell(note) };
+                app.answer_approval(choice);
+            }
+            KeyCode::Esc => app.approval_ui.tell = None,
+            KeyCode::Backspace => {
+                text.pop();
+            }
+            KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => text.push(c),
+            _ => {}
+        }
+        return;
+    }
+    let ui = &mut app.approval_ui;
+    match k.code {
+        KeyCode::Esc => app.answer_approval(Choice::Deny),
+        KeyCode::Up => ui.sel = ui.sel.saturating_sub(1),
+        KeyCode::Down => ui.sel = (ui.sel + 1).min(opts.len() - 1),
+        KeyCode::PageUp => ui.scroll = ui.scroll.saturating_sub(5),
+        KeyCode::PageDown => ui.scroll = (ui.scroll + 5).min(ui.max_scroll.get()),
+        KeyCode::Enter => {
+            let key = opts[ui.sel.min(opts.len() - 1)];
+            approval_pick(app, key);
+        }
+        KeyCode::Char(c) if opts.contains(&c) => approval_pick(app, c),
+        _ => {}
+    }
+}
+
+/// Act on an approval option by its key.
+fn approval_pick(app: &mut App, key: char) {
+    use convo::Choice;
+    match key {
+        '1' => app.answer_approval(Choice::Once),
+        '2' => app.answer_approval(Choice::Task),
+        '3' => app.answer_approval(Choice::Chat),
+        _ => app.approval_ui.tell = Some(String::new()),
+    }
+}
+
 fn handle_key(app: &mut App, k: KeyEvent) {
     let code = k.code;
+    // approval question over the chat: it takes every key until answered
+    if app.convo.approval.is_some() {
+        handle_approval_key(app, k);
+        return;
+    }
     // forget popup: y = forget, esc = keep
     if app.forget_ask.is_some() {
         match code {
@@ -749,4 +832,155 @@ fn run_backend(term: &mut Term, app: &mut App, idx: usize) -> io::Result<()> {
     *term = setup()?;
     term.clear()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::handle_key;
+    use crate::app::{App, Role};
+    use crate::config::Config;
+    use crate::convo::Approval;
+    use crate::model::{Backend, Model};
+    use crate::tools::guard::Scope;
+    use crate::tools::ToolCall;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use serde_json::json;
+
+    fn app() -> App {
+        crate::paths::use_test_root("main-keys");
+        let m = Model {
+            name: "t".into(),
+            label: "Test Model".into(),
+            size: String::new(),
+            backend: Backend::LlamaCpp,
+            path: "/nonexistent".into(),
+            mmproj: None,
+            port: 1,
+            ctx: None,
+            threads: Some(1),
+            unit: None,
+            note: None,
+            tools: true,
+        };
+        let mut a = App::bare(Config::default(), vec![m], vec![("".into(), false)]);
+        a.enter_chat(0);
+        a.tool_ctx.cwd = std::env::temp_dir();
+        a.tool_ctx.shell = "/bin/sh".into();
+        a
+    }
+
+    fn asking(a: &mut App) {
+        a.convo.approval = Some(Approval {
+            call: ToolCall { id: "c1".into(), name: "shell".into(), args: json!({"cmd": "echo hi"}) },
+            reason: None,
+            always: false,
+        });
+    }
+
+    fn press(a: &mut App, c: KeyCode) {
+        handle_key(a, KeyEvent::new(c, KeyModifiers::NONE));
+    }
+
+    #[test]
+    fn key_3_allows_for_the_chat() {
+        let mut a = app();
+        asking(&mut a);
+        press(&mut a, KeyCode::Char('3'));
+        assert!(a.convo.approval.is_none());
+        assert!(a.convo.grants.iter().any(|g| g.scope == Scope::Chat), "chat grant stored");
+    }
+
+    #[test]
+    fn key_4_sends_typed_text_to_the_model() {
+        let mut a = app();
+        asking(&mut a);
+        press(&mut a, KeyCode::Char('4'));
+        for c in "use cargo check".chars() {
+            press(&mut a, KeyCode::Char(c));
+        }
+        press(&mut a, KeyCode::Enter);
+        assert!(a.convo.approval.is_none());
+        let t = a.msgs.iter().rev().find(|m| m.role == Role::Tool).expect("tool message");
+        assert!(t.text.contains("use cargo check"), "{}", t.text);
+        assert!(!t.tool_ok);
+    }
+
+    fn always_asking(a: &mut App) {
+        a.convo.approval = Some(Approval {
+            call: ToolCall { id: "c1".into(), name: "shell".into(), args: json!({"cmd": "echo hi"}) },
+            reason: Some("always asks: shell".into()),
+            always: true,
+        });
+    }
+
+    #[test]
+    fn always_ask_ignores_keys_2_and_3() {
+        let mut a = app();
+        always_asking(&mut a);
+        press(&mut a, KeyCode::Char('2'));
+        press(&mut a, KeyCode::Char('3'));
+        assert!(a.convo.approval.is_some(), "still asking");
+        assert!(a.convo.grants.is_empty(), "no grant stored");
+    }
+
+    #[test]
+    fn always_ask_arrows_then_enter_on_hidden_option_does_nothing() {
+        let mut a = app();
+        always_asking(&mut a);
+        // shown: 1 and 4 only; down twice must not reach a hidden option
+        press(&mut a, KeyCode::Down);
+        press(&mut a, KeyCode::Down);
+        press(&mut a, KeyCode::Enter);
+        assert!(a.convo.approval.is_some(), "option 4 opened its line, still asking");
+        assert!(a.approval_ui.tell.is_some(), "option 4 is the last shown one");
+        assert!(a.convo.grants.is_empty(), "no grant stored");
+    }
+
+    #[test]
+    fn always_ask_key_1_runs_once_without_grant() {
+        let mut a = app();
+        always_asking(&mut a);
+        press(&mut a, KeyCode::Char('1'));
+        assert!(a.convo.approval.is_none());
+        let t = std::time::Instant::now();
+        while a.convo.running.is_some() {
+            a.poll_tools();
+            assert!(t.elapsed() < std::time::Duration::from_secs(10), "tool did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let res = a.msgs.iter().find(|m| m.role == Role::Tool && m.tool_id.as_deref() == Some("c1"));
+        assert!(res.is_some_and(|m| m.tool_ok && m.text.contains("hi")), "the call ran and its result is there");
+        assert!(a.convo.grants.is_empty(), "allow once stores no grant");
+    }
+
+    #[test]
+    fn paste_while_asking_does_not_reach_chat_input() {
+        let mut a = app();
+        always_asking(&mut a);
+        super::handle_paste(&mut a, "rm -rf /\n");
+        assert!(a.input.is_empty(), "chat input untouched");
+        assert!(a.convo.approval.is_some(), "paste does not answer");
+    }
+
+    #[test]
+    fn paste_goes_into_open_tell_line() {
+        let mut a = app();
+        always_asking(&mut a);
+        press(&mut a, KeyCode::Char('4'));
+        super::handle_paste(&mut a, "use\tcargo\ncheck");
+        assert!(a.input.is_empty(), "chat input untouched");
+        assert_eq!(a.approval_ui.tell.as_deref(), Some("use cargo check"));
+    }
+
+    #[test]
+    fn esc_in_tell_line_goes_back_to_options() {
+        let mut a = app();
+        asking(&mut a);
+        press(&mut a, KeyCode::Char('4'));
+        press(&mut a, KeyCode::Esc);
+        assert!(a.convo.approval.is_some(), "still asking");
+        assert!(a.approval_ui.tell.is_none(), "input closed");
+        press(&mut a, KeyCode::Esc);
+        assert!(a.convo.approval.is_none(), "esc again says no");
+    }
 }

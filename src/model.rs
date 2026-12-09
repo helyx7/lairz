@@ -47,6 +47,8 @@ pub struct Model {
     pub threads: Option<u32>,
     pub unit: Option<String>,
     pub note: Option<String>,
+    /// the model may call the chat tools (shell, files, web…); false = plain chat
+    pub tools: bool,
 }
 
 /// On-disk model entry (`models.toml`).
@@ -71,9 +73,14 @@ struct Entry {
     unit: Option<String>,
     #[serde(default)]
     note: Option<String>,
+    #[serde(default = "def_true")]
+    tools: bool,
 }
 fn def_backend() -> String {
     "llamacpp".into()
+}
+fn def_true() -> bool {
+    true
 }
 
 #[derive(Serialize, Deserialize)]
@@ -107,6 +114,7 @@ fn entry_to_model(e: Entry) -> Model {
         threads: e.threads,
         unit: e.unit,
         note: e.note,
+        tools: e.tools,
     }
 }
 
@@ -238,6 +246,14 @@ mod tests {
         // a key name inside a comment is not the key
         let c = "[[model]]\nname = \"a\"\n# ctx = 4096\nport = 1\n";
         assert_eq!(set_field_in(c, "a", "ctx", Some(8192)).unwrap(), "[[model]]\nname = \"a\"\n# ctx = 4096\nport = 1\nctx = 8192\n");
+    }
+
+    #[test]
+    fn models_toml_tools_default_true() {
+        let f: ModelFile = toml::from_str("[[model]]\nname=\"a\"\nlabel=\"A\"\npath=\"/x\"\n\n[[model]]\nname=\"b\"\nlabel=\"B\"\npath=\"/y\"\ntools = false\n").unwrap();
+        let m: Vec<Model> = f.model.into_iter().map(entry_to_model).collect();
+        assert!(m[0].tools);
+        assert!(!m[1].tools);
     }
 
     #[test]
