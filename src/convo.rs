@@ -2,7 +2,7 @@
 //! runs them (or asks the user) -> results go back to the model -> repeat
 //! until an answer has no calls. App keeps the messages; this file keeps the
 //! loop state (`Convo`) and the steps that move it along.
-use crate::app::{App, ChatMode, Msg, Role};
+use crate::app::{App, ChatMode, Msg, Role, Screen};
 use crate::mcp;
 use crate::tools::guard::{self, Grant, Scope, Verdict};
 use crate::tools::secrets;
@@ -33,6 +33,34 @@ pub struct LoopAsk {
     pub held: ToolCall,
     /// the repeated calls, in order (one cycle)
     pub cycle: Vec<ToolCall>,
+}
+
+/// An `ask_user` question waiting for the user's answer.
+pub struct UserAsk {
+    pub call: ToolCall,
+    pub question: String,
+    /// 2 to 4 answers; the popup adds "other…" after them
+    pub options: Vec<String>,
+    /// several answers may be ticked
+    pub multi: bool,
+    /// the ticked options (`multi` only), one flag per option
+    pub ticked: Vec<bool>,
+}
+
+impl UserAsk {
+    fn parse(call: ToolCall) -> Result<UserAsk, (ToolCall, &'static str)> {
+        let text = |v: &Value| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        let question = text(&call.args["question"]);
+        let options: Option<Vec<String>> = call.args["options"].as_array().and_then(|a| a.iter().map(text).collect());
+        match (question, options) {
+            (Some(question), Some(options)) if (2..=4).contains(&options.len()) => {
+                let multi = call.args["multi"].as_bool().unwrap_or(false);
+                let ticked = vec![false; options.len()];
+                Ok(UserAsk { call, question, options, multi, ticked })
+            }
+            _ => Err((call, "ask_user needs a `question` and `options`: 2 to 4 non-empty strings")),
+        }
+    }
 }
 
 /// The user's answer to the loop popup.
@@ -67,6 +95,8 @@ pub struct Convo {
     pub history: Vec<Ran>,
     /// a call held by the loop check, waiting for the user's answer
     pub loop_ask: Option<LoopAsk>,
+    /// the model's multiple-choice question, waiting for the user's answer
+    pub user_ask: Option<UserAsk>,
 }
 
 /// A call that needs the user's permission first.
@@ -197,13 +227,17 @@ pub fn is_loop(history: &[String], next: &str) -> bool {
     loop_period(history, next).is_some()
 }
 
-/// Tool schemas for the request: built-in tools, then the MCP tools of ready
-/// servers. Plan mode: read-only tools only. No servers: the built-in list alone.
+/// Tool schemas for the request: built-in tools, `skill` when a skill is auto,
+/// then the MCP tools of ready servers. Plan mode: read-only tools only.
 pub fn schemas_for(app: &App) -> serde_json::Value {
     let shell = app.tool_ctx.shell.file_name().and_then(|n| n.to_str()).unwrap_or("sh");
     let plan = app.mode == ChatMode::Plan;
     let mut all = tools::schemas(shell, plan);
     if let Some(list) = all.as_array_mut() {
+        let auto = crate::skills::auto(&app.cfg.skills_auto);
+        if !auto.is_empty() {
+            list.push(tools::skill_schema(&auto));
+        }
         list.extend(app.mcp.schemas(plan));
     }
     all
@@ -221,6 +255,7 @@ impl App {
             || !self.convo.queue.is_empty()
             || self.convo.approval.is_some()
             || self.convo.loop_ask.is_some()
+            || self.convo.user_ask.is_some()
             || self.convo.running.is_some()
     }
 
@@ -276,7 +311,8 @@ impl App {
     /// or an approval is open, then send the results back.
     pub(crate) fn step(&mut self) {
         loop {
-            if self.streaming || self.convo.approval.is_some() || self.convo.loop_ask.is_some() || self.convo.running.is_some() {
+            let asking = self.convo.approval.is_some() || self.convo.loop_ask.is_some() || self.convo.user_ask.is_some();
+            if self.streaming || asking || self.convo.running.is_some() {
                 return;
             }
             let Some(call) = self.convo.queue.pop_front() else {
@@ -310,6 +346,26 @@ impl App {
         if let Some(out) = web::refused(&call.args, &self.secrets_seen) {
             self.push_result(call, out);
             return;
+        }
+        // these two never need permission: no guard, every mode
+        match call.name.as_str() {
+            "skill" => {
+                let out = crate::skills::load(&self.cfg.skills_auto, call.args["name"].as_str().unwrap_or_default());
+                self.push_result(call, out);
+                return;
+            }
+            "ask_user" => {
+                match UserAsk::parse(call) {
+                    Ok(q) => {
+                        self.convo.user_ask = Some(q);
+                        self.approval_ui = Default::default();
+                        self.screen = Screen::Chat; // only the chat draws it
+                    }
+                    Err((call, why)) => self.push_result(call, ToolOut::err(why)),
+                }
+                return;
+            }
+            _ => {}
         }
         if call.name.starts_with("server_") {
             // server tools need the server screens: not wired yet
@@ -374,6 +430,13 @@ impl App {
                 self.dispatch(ask.held);
             }
         }
+        self.step();
+    }
+
+    /// The user answered the model's question (`None`: they skipped it).
+    pub fn answer_user(&mut self, answer: Option<String>) {
+        let Some(q) = self.convo.user_ask.take() else { return };
+        self.push_result(q.call, ToolOut::ok(answer.unwrap_or_else(|| "user skipped the question".into())));
         self.step();
     }
 
@@ -465,6 +528,9 @@ impl App {
         }
         if let Some(ask) = self.convo.loop_ask.take() {
             pending.push(ask.held);
+        }
+        if let Some(q) = self.convo.user_ask.take() {
+            pending.push(q.call);
         }
         pending.extend(self.convo.queue.drain(..));
         for call in pending {
@@ -1104,5 +1170,240 @@ mod tests {
         wait_tools(&mut a);
         assert!(t.elapsed() < Duration::from_secs(5), "abandoned within 5 s, took {:?}", t.elapsed());
         assert!(!a.streaming, "no new request after the stop");
+    }
+
+    // --- skill and ask_user ---
+
+    /// Write `<config>/skills/<folder>/SKILL.md` (inside this test's root).
+    fn make_skill(folder: &str, name: &str, desc: &str, body: &str) -> PathBuf {
+        let d = crate::skills::dir().join(folder);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("SKILL.md"), format!("---\nname: {name}\ndescription: {desc}\n---\n{body}\n")).unwrap();
+        d
+    }
+
+    fn offered(a: &App) -> Vec<String> {
+        super::schemas_for(a).as_array().unwrap().iter().map(|t| t["function"]["name"].as_str().unwrap().to_string()).collect()
+    }
+
+    const SKILL_LINE: &str = "You can load a skill with the `skill` tool and ask the user a multiple-choice question with `ask_user`.";
+
+    fn system_of(a: &App) -> (usize, String) {
+        let body: Value = serde_json::from_str(&a.request_body()).unwrap();
+        let sys: Vec<&Value> = body["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "system").collect();
+        (sys.len(), sys.first().and_then(|m| m["content"].as_str()).unwrap_or("").to_string())
+    }
+
+    #[test]
+    fn skill_tool_is_offered_only_with_an_auto_skill() {
+        let mut a = app();
+        make_skill("grill", "grill", "Ask hard questions", "Do it.");
+        assert!(!offered(&a).contains(&"skill".to_string()), "installed but not auto");
+        assert!(offered(&a).contains(&"ask_user".to_string()));
+        assert!(!system_of(&a).1.contains(SKILL_LINE));
+        a.cfg.skills_auto = vec!["gone".into()];
+        assert!(!offered(&a).contains(&"skill".to_string()), "a stale entry offers nothing");
+
+        a.cfg.skills_auto = vec!["grill".into()];
+        a.mode = ChatMode::Plan;
+        assert!(offered(&a).contains(&"skill".to_string()) && offered(&a).contains(&"ask_user".to_string()), "plan mode offers both");
+        let (n, sys) = system_of(&a);
+        assert_eq!(n, 1, "one system message");
+        assert!(sys.contains(SKILL_LINE), "{sys}");
+
+        a.models[0].tools = false;
+        assert!(!system_of(&a).1.contains(SKILL_LINE), "a model without tools is not told about them");
+    }
+
+    #[test]
+    fn skill_schema_is_keyed_by_folder_and_capped() {
+        let mut a = app();
+        let long = "d".repeat(300);
+        make_skill("a-one", "same", &long, "x");
+        make_skill("b-two", "same", "short", "x");
+        a.cfg.skills_auto = vec!["a-one".into(), "b-two".into()];
+        for i in 0..70 {
+            let f = format!("z{i:02}");
+            make_skill(&f, &f, "d", "x");
+            a.cfg.skills_auto.push(f);
+        }
+        let all = super::schemas_for(&a);
+        let f = &all.as_array().unwrap().iter().find(|t| t["function"]["name"] == "skill").unwrap()["function"];
+        let names: Vec<&str> = f["parameters"]["properties"]["name"]["enum"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+        assert_eq!(names.len(), 60);
+        assert!(names.contains(&"a-one") && names.contains(&"b-two"), "{names:?}");
+        let desc = f["description"].as_str().unwrap();
+        assert!(desc.contains(&"d".repeat(120)) && !desc.contains(&"d".repeat(121)), "descriptions cut at 120");
+    }
+
+    /// Run one `skill` call and return its result message.
+    fn load(a: &mut App, mode: ChatMode, name: &str) -> (bool, String) {
+        let dir = temp("skill-cwd");
+        fresh(a, &dir, mode);
+        answer(a, vec![Ev::ToolCalls(vec![call("k1", "skill", json!({"name": name}))]), Ev::Done]);
+        assert!(a.convo.approval.is_none(), "skill never asks");
+        wait_tools(a);
+        let t = a.msgs.iter().rev().find(|m| m.role == Role::Tool).expect("tool message");
+        assert_eq!(t.tool_id.as_deref(), Some("k1"));
+        (t.tool_ok, t.text.clone())
+    }
+
+    #[test]
+    fn skill_returns_the_body_and_lists_other_files() {
+        let mut a = app();
+        let d = make_skill("grill", "grill", "Ask hard questions", "Do the thing.");
+        std::fs::create_dir_all(d.join("ref")).unwrap();
+        std::fs::write(d.join("ref/more.md"), "x").unwrap();
+        std::fs::create_dir_all(d.join(".git")).unwrap();
+        std::fs::write(d.join(".git/config"), "x").unwrap();
+        let outside = temp("skill-outside");
+        std::fs::write(outside.join("private.txt"), "x").unwrap();
+        std::os::unix::fs::symlink(&outside, d.join("linkdir")).unwrap();
+        std::os::unix::fs::symlink(outside.join("private.txt"), d.join("linkfile")).unwrap();
+        a.cfg.skills_auto = vec!["grill".into()];
+        for mode in [ChatMode::Plan, ChatMode::Ask] {
+            let (ok, text) = load(&mut a, mode, "grill");
+            assert!(ok, "{text}");
+            assert!(text.contains("Do the thing.") && !text.contains("description:"), "{text}");
+            assert!(text.contains("ref/more.md") && text.contains(d.to_str().unwrap()), "{text}");
+            assert!(!text.contains("linkfile") && !text.contains("private.txt") && !text.contains(".git") && !text.contains("- SKILL.md"), "{text}");
+            a.stop_stream();
+        }
+    }
+
+    #[test]
+    fn skill_lists_at_most_30_files() {
+        let mut a = app();
+        let d = make_skill("many", "many", "d", "body");
+        for i in 0..50 {
+            std::fs::write(d.join(format!("f{i:02}.txt")), "x").unwrap();
+        }
+        a.cfg.skills_auto = vec!["many".into()];
+        let (_, text) = load(&mut a, ChatMode::Ask, "many");
+        assert_eq!(text.lines().filter(|l| l.starts_with("- f")).count(), 30, "{text}");
+    }
+
+    #[test]
+    fn skill_not_marked_auto_gives_the_list_not_the_text() {
+        let mut a = app();
+        make_skill("grill", "grill", "d", "GRILL BODY");
+        make_skill("secretive", "secretive", "d", "HIDDEN BODY");
+        a.cfg.skills_auto = vec!["grill".into()];
+        for name in ["secretive", "nope", "../grill", ""] {
+            let (ok, text) = load(&mut a, ChatMode::Full, name);
+            assert!(!ok && text.contains("grill"), "{name}: {text}");
+            assert!(!text.contains("BODY"), "{name}: {text}");
+            a.stop_stream();
+        }
+    }
+
+    #[test]
+    fn huge_skill_is_capped() {
+        let mut a = app();
+        let d = make_skill("big", "big", "d", &"word ".repeat(60_000));
+        std::fs::write(d.join("extra.md"), "x").unwrap();
+        a.cfg.skills_auto = vec!["big".into()];
+        let (ok, text) = load(&mut a, ChatMode::Full, "big");
+        assert!(ok);
+        assert!(text.len() <= crate::tools::CAP + 100, "{}", text.len());
+        assert!(text.contains("bytes cut") && text.contains("extra.md"), "the file list survives the cut");
+    }
+
+    fn question(a: &mut App, mode: ChatMode, args: Value) {
+        let dir = temp("ask-user-cwd");
+        fresh(a, &dir, mode);
+        answer(a, vec![Ev::ToolCalls(vec![call("u1", "ask_user", args)]), Ev::Done]);
+    }
+
+    fn results(a: &App) -> Vec<(bool, String)> {
+        a.msgs.iter().filter(|m| m.role == Role::Tool).map(|m| (m.tool_ok, m.text.clone())).collect()
+    }
+
+    #[test]
+    fn ask_user_waits_then_sends_the_answer() {
+        for mode in [ChatMode::Plan, ChatMode::Ask] {
+            let mut a = app();
+            question(&mut a, mode, json!({"question": "Which?", "options": ["red", "blue"]}));
+            let q = a.convo.user_ask.as_ref().expect("popup open");
+            assert_eq!((q.question.as_str(), q.options.len(), q.multi), ("Which?", 2, false));
+            assert!(a.convo.approval.is_none(), "never asks for approval");
+            assert!(a.busy() && !a.streaming && results(&a).is_empty(), "the loop waits");
+            a.answer_user(Some("blue".into()));
+            assert!(a.convo.user_ask.is_none());
+            assert_eq!(results(&a), vec![(true, "blue".to_string())]);
+            assert!(a.streaming, "result sent back to the model");
+        }
+    }
+
+    #[test]
+    fn ask_user_skip_and_stop() {
+        let mut a = app();
+        question(&mut a, ChatMode::Full, json!({"question": "Which?", "options": ["red", "blue"]}));
+        a.answer_user(None);
+        assert_eq!(results(&a), vec![(true, "user skipped the question".to_string())]);
+        assert!(a.streaming);
+
+        let mut a = app();
+        question(&mut a, ChatMode::Full, json!({"question": "Which?", "options": ["red", "blue"]}));
+        a.stop_stream();
+        assert!(a.convo.user_ask.is_none() && !a.busy());
+        assert_eq!(results(&a), vec![(false, "stopped by user".to_string())]);
+    }
+
+    #[test]
+    fn ask_user_bad_arguments_are_an_error_result() {
+        for args in [
+            json!({"options": ["a", "b"]}),
+            json!({"question": "q", "options": ["only"]}),
+            json!({"question": "q", "options": ["a", "b", "c", "d", "e"]}),
+            json!({"question": "q", "options": ["a", 2]}),
+            json!({"question": "q", "options": ["a", "  "]}),
+        ] {
+            let mut a = app();
+            question(&mut a, ChatMode::Full, args.clone());
+            assert!(a.convo.user_ask.is_none(), "{args}");
+            let r = results(&a);
+            assert!(r.len() == 1 && !r[0].0 && r[0].1.contains("ask_user"), "{args}: {r:?}");
+        }
+    }
+
+    #[test]
+    fn one_question_at_a_time() {
+        // an approval in front: the ask_user call behind it stays queued
+        let dir = temp("one-popup");
+        let mut a = app();
+        fresh(&mut a, &dir, ChatMode::Ask);
+        let q = json!({"question": "Which?", "options": ["red", "blue"]});
+        answer(&mut a, vec![Ev::ToolCalls(vec![call("c1", "shell", json!({"cmd": "true"})), call("u1", "ask_user", q.clone())]), Ev::Done]);
+        assert!(a.convo.approval.is_some() && a.convo.user_ask.is_none());
+        a.answer_approval(crate::convo::Choice::Deny);
+        assert!(a.convo.approval.is_none() && a.convo.user_ask.is_some());
+
+        // ask_user in front: the shell call behind it waits
+        let mut a = app();
+        fresh(&mut a, &dir, ChatMode::Ask);
+        answer(&mut a, vec![Ev::ToolCalls(vec![call("u1", "ask_user", q.clone()), call("c1", "shell", json!({"cmd": "true"}))]), Ev::Done]);
+        assert!(a.convo.user_ask.is_some() && a.convo.approval.is_none());
+        a.step();
+        assert!(a.convo.approval.is_none(), "step does not run past an open question");
+
+        // the third repeat of the same question is held by LOOP?, not shown twice
+        let mut a = app();
+        fresh(&mut a, &dir, ChatMode::Full);
+        let three = (1..=3).map(|i| call(&format!("u{i}"), "ask_user", q.clone())).collect();
+        answer(&mut a, vec![Ev::ToolCalls(three), Ev::Done]);
+        a.answer_user(Some("red".into()));
+        a.answer_user(Some("red".into()));
+        assert!(a.convo.loop_ask.is_some() && a.convo.user_ask.is_none());
+    }
+
+    #[test]
+    fn ask_user_called_while_away_from_the_chat_brings_it_back() {
+        let mut a = app();
+        let dir = temp("ask-away");
+        fresh(&mut a, &dir, ChatMode::Full);
+        a.screen = crate::app::Screen::Menu;
+        answer(&mut a, vec![Ev::ToolCalls(vec![call("u1", "ask_user", json!({"question": "q", "options": ["a", "b"]}))]), Ev::Done]);
+        assert!(a.screen == crate::app::Screen::Chat, "the question is only drawn in the chat");
     }
 }

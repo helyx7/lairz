@@ -1,5 +1,5 @@
 # MAP — LairZ
-Updated: 2026-12-09 (v1.22.0.0: MCP servers from mcp.toml, /mcp, shared-brain pointer)
+Updated: 2026-12-09 (v1.23.0.0: Skills page, `skill` and `ask_user` tools)
 
 ## What it is
 Rust + ratatui TUI to chat with local llama.cpp models, start/stop their systemd user servers, and show GPU/usage stats. Binary `lairz` (was Zoko57).
@@ -18,7 +18,7 @@ Rust + ratatui TUI to chat with local llama.cpp models, start/stop their systemd
 - `src/setup.rs` — setup wizard (FirstRun/New modes), profile manager, alias install
 - `src/stream.rs` — background SSE worker, `Ev` events (tokens, reasoning, usage, speed); `spawn` (600 s) → `spawn_with_timeout(url, body, read_timeout)`; EOF without `[DONE]` is an error
 - `src/chat.rs` — older plain-terminal HTTP chat loop + themed header
-- `src/convo.rs` — agent loop state: message queue, grants (1/2/3 scopes), bad-call counter, pending approval, running tool, loop check (`call_key`, `loop_period` / `is_loop`, `LoopAsk`, `LOOP_OPTIONS`); the popups' shared pieces are `draw_choice_popup` (ui.rs) and `note_key` (main.rs), used by the approval and LOOP? popups
+- `src/convo.rs` — agent loop state: message queue, grants (1/2/3 scopes), bad-call counter, pending approval, running tool, loop check (`call_key`, `loop_period` / `is_loop`, `LoopAsk`, `LOOP_OPTIONS`); `ask_user` question (`UserAsk`, `answer_user`; keys `handle_user_ask_key` in main.rs, look `draw_user_ask` in ui.rs); `skill` and `ask_user` are answered in `dispatch`, before the permission check; the popups' shared pieces are `draw_choice_popup` (ui.rs) and `note_key` (main.rs), used by the approval, LOOP? and ask_user popups
 - `src/tools/mod.rs` — tool registry: names, JSON schemas, dispatch to runners; `diff_lines` (unified diff for the approval popup)
 - `src/tools/exec.rs` — `shell` (uses config `shell`), `read`, `write`, `edit`, `todo`
 - `src/tools/search.rs` — `ls`, `glob`, `grep`
@@ -43,7 +43,7 @@ Rust + ratatui TUI to chat with local llama.cpp models, start/stop their systemd
 - `src/paths.rs` — config/data dirs, old zoko57 migration (temp dir + rename), test root, `write_atomic` (temp + rename, follows symlinks) used by every save
 - `src/memory.rs` — global + per-profile `memory.md`, `<remember>`/`<forget>` tags; `accept` + `add` split, `would_save` checks without writing. The mode itself is `Settings.memory` (`profile.rs`, default `off`; `config.rs` for the global default)
 - `src/signals.rs` — SIGHUP/SIGTERM/SIGINT handlers: set a flag only; the loop in `run` treats it as `q` (clean exit, MCP groups killed)
-- `src/skills.rs` — `SKILL.md` skills from `~/.config/lairz/skills`
+- `src/skills.rs` — `SKILL.md` skills from `~/.config/lairz/skills`: `entries` (broken links too), `auto` (the `skills_auto` config list), `load` (the `skill` tool's result; its schema is `tools::skill_schema`), `remove` (link unlinked, folder to `~/.local/share/lairz/skills-trash`), git `add` / `update` (`skill-repos/`, https/ssh only). Page: `SkillsPage` + `skills_*` methods in app.rs, `draw_skills` in ui.rs, `handle_skills_key` in main.rs
 - `src/stats.rs` — GPU (nvidia-smi), RAM/VRAM, per-unit memory, running servers
 - `src/usage.rs` — token history `~/.local/share/lairz/usage/YYYY-MM.jsonl`
 - `src/theme.rs` — 13 gradient themes (`blood` = original exact colors)

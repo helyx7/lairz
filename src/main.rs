@@ -341,10 +341,12 @@ fn run(term: &mut Term, app: &mut App) -> io::Result<()> {
         }
         // a tool running for the agent loop: take its result when it is done
         app.poll_tools();
+        app.poll_skills();
 
         // chat: a loading server's progress (and a held message)
         if app.loading.is_some() {
-            if app.screen == Screen::Chat {
+            // the skills page opened from the chat keeps the chat waiting
+            if app.screen == Screen::Chat || (app.screen == Screen::Skills && app.skills.from == Screen::Chat) {
                 app.poll_loading();
             } else {
                 app.loading = None; // left the chat: stop watching
@@ -367,8 +369,8 @@ fn run(term: &mut Term, app: &mut App) -> io::Result<()> {
             16 // toast sliding: ~60 fps
         } else if app.toast.is_some() {
             100
-        } else if app.loading.is_some() {
-            120 // loading bar + spinner
+        } else if app.loading.is_some() || app.skills.job.is_some() {
+            120 // loading bar + spinner, or a git job
         } else if app.screen == Screen::Stats {
             200 // pick up each 1 s snapshot quickly
         } else if matches!(app.screen, Screen::Chat | Screen::Wizard) {
@@ -442,6 +444,12 @@ fn run(term: &mut Term, app: &mut App) -> io::Result<()> {
                 Event::Paste(text) if app.screen == Screen::Chat && !app.chat_modal && !app.streaming => {
                     handle_paste(app, &text);
                 }
+                // a pasted git URL
+                Event::Paste(text) if app.screen == Screen::Skills => {
+                    if let Some(url) = app.skills.url.as_mut() {
+                        url.push_str(text.trim());
+                    }
+                }
                 _ => {}
             }
         } else {
@@ -461,7 +469,7 @@ fn handle_paste(app: &mut App, text: &str) {
         .chars()
         .map(|c| if c == '\n' || c == '\r' || c == '\t' { ' ' } else { c })
         .collect();
-    if app.convo.approval.is_some() || app.convo.loop_ask.is_some() {
+    if app.convo.approval.is_some() || app.convo.loop_ask.is_some() || app.convo.user_ask.is_some() {
         if let Some(note) = app.approval_ui.tell.as_mut() {
             note.push_str(&clean);
         }
@@ -480,7 +488,7 @@ enum NoteKey {
     Typing,
 }
 
-/// The note line of a choice popup (approval, LOOP?): type, backspace, ⏎ sends, esc closes.
+/// The note line of a choice popup (approval, LOOP?, ask_user): type, backspace, ⏎ sends, esc closes.
 fn note_key(text: &mut String, k: KeyEvent) -> NoteKey {
     match k.code {
         KeyCode::Enter => NoteKey::Send(text.trim().to_string()),
@@ -560,6 +568,64 @@ fn handle_loop_key(app: &mut App, k: KeyEvent) {
     }
 }
 
+/// ask_user popup: the options, then "other…" (type the answer, ⏎ sends).
+/// A number or ↑↓ + ⏎ picks; with `multi` a number or space ticks and ⏎ sends
+/// the ticked ones. esc skips the question (or closes the note line).
+fn handle_user_ask_key(app: &mut App, k: KeyEvent) {
+    let Some(q) = app.convo.user_ask.as_mut() else { return };
+    let other = q.options.len(); // the row after the options
+    let ticked = |q: &convo::UserAsk| -> Vec<String> {
+        q.options.iter().zip(&q.ticked).filter(|(_, on)| **on).map(|(o, _)| o.clone()).collect()
+    };
+    if let Some(text) = app.approval_ui.tell.as_mut() {
+        match note_key(text, k) {
+            // an empty answer sends nothing: the popup stays open
+            NoteKey::Send(note) if !note.is_empty() => {
+                let mut all = ticked(q);
+                all.push(format!("other: {note}"));
+                app.answer_user(Some(all.join("\n")));
+            }
+            NoteKey::Send(_) | NoteKey::Typing => {}
+            NoteKey::Back => app.approval_ui.tell = None,
+        }
+        return;
+    }
+    let ui = &mut app.approval_ui;
+    let number = match k.code {
+        KeyCode::Char(c) => c.to_digit(10).map(|n| n as usize).filter(|n| (1..=other + 1).contains(n)),
+        _ => None,
+    };
+    let row = match k.code {
+        KeyCode::Esc => return app.answer_user(None),
+        KeyCode::Up => return ui.sel = ui.sel.saturating_sub(1),
+        KeyCode::Down => return ui.sel = (ui.sel + 1).min(other),
+        KeyCode::PageUp => return ui.scroll = ui.scroll.saturating_sub(5),
+        KeyCode::PageDown => return ui.scroll = (ui.scroll + 5).min(ui.max_scroll.get()),
+        KeyCode::Enter => ui.sel.min(other),
+        KeyCode::Char(' ') if q.multi => ui.sel.min(other),
+        _ => match number {
+            Some(n) => n - 1,
+            None => return,
+        },
+    };
+    if row == other {
+        ui.sel = other;
+        ui.tell = Some(String::new());
+    } else if !q.multi {
+        let picked = q.options[row].clone();
+        app.answer_user(Some(picked));
+    } else if k.code == KeyCode::Enter {
+        let mut all = ticked(q);
+        if all.is_empty() {
+            all.push(q.options[row].clone());
+        }
+        app.answer_user(Some(all.join("\n")));
+    } else {
+        q.ticked[row] = !q.ticked[row];
+        ui.sel = row;
+    }
+}
+
 /// Act on a loop option by its key.
 fn loop_pick(app: &mut App, key: char) {
     use convo::LoopChoice;
@@ -591,6 +657,11 @@ fn handle_key(app: &mut App, k: KeyEvent) {
     // loop popup: the held call waits for the answer
     if app.convo.loop_ask.is_some() {
         handle_loop_key(app, k);
+        return;
+    }
+    // the model's own question
+    if app.convo.user_ask.is_some() {
+        handle_user_ask_key(app, k);
         return;
     }
     // forget popup: y = forget, esc = keep
@@ -657,6 +728,10 @@ fn handle_key(app: &mut App, k: KeyEvent) {
     }
     if app.screen == Screen::Profiles {
         setup::handle_profiles_key(app, k);
+        return;
+    }
+    if app.screen == Screen::Skills {
+        handle_skills_key(app, k);
         return;
     }
     // Chat has its own key handling (typing), so branch before the global 'q'.
@@ -739,7 +814,46 @@ fn handle_key(app: &mut App, k: KeyEvent) {
             KeyCode::Esc => app.screen = Screen::Menu,
             _ => {}
         },
-        Screen::Chat | Screen::Wizard | Screen::Profiles => {}
+        Screen::Chat | Screen::Wizard | Screen::Profiles | Screen::Skills => {}
+    }
+}
+
+/// Skills page. The URL line and the delete question take every key.
+fn handle_skills_key(app: &mut App, k: KeyEvent) {
+    if let Some(url) = app.skills.url.as_mut() {
+        match note_key(url, k) {
+            NoteKey::Send(u) if u.is_empty() => app.skills.url = None,
+            NoteKey::Send(u) => app.skills_add(&u),
+            NoteKey::Back => app.skills.url = None,
+            NoteKey::Typing => {}
+        }
+        return;
+    }
+    if app.skills.confirm {
+        match k.code {
+            KeyCode::Char('y') | KeyCode::Enter => {
+                app.skills.confirm = false;
+                app.skills_delete();
+            }
+            KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('q') => app.skills.confirm = false,
+            _ => {}
+        }
+        return;
+    }
+    let n = app.skills.rows.len().max(1);
+    match k.code {
+        KeyCode::Up | KeyCode::Char('k') => app.skills.idx = (app.skills.idx + n - 1) % n,
+        KeyCode::Down | KeyCode::Char('j') => app.skills.idx = (app.skills.idx + 1) % n,
+        KeyCode::Char(' ') => app.skills_toggle_auto(),
+        KeyCode::Enter => app.skills_use(),
+        KeyCode::Char('a') => app.skills.url = Some(String::new()),
+        KeyCode::Char('u') => app.skills_update(),
+        KeyCode::Char('i') => app.skills.report = vec![app.skills_import()],
+        KeyCode::Char('d') => app.skills.confirm = !app.skills.rows.is_empty(),
+        KeyCode::Char('?') => app.help_open = true,
+        KeyCode::Char('q') => app.quit = true,
+        KeyCode::Esc => app.screen = app.skills.from,
+        _ => {}
     }
 }
 
@@ -772,7 +886,7 @@ fn handle_chat_key(app: &mut App, k: KeyEvent) {
             KeyCode::Char(c @ '1'..='3') if app.picker.as_ref().is_some_and(|p| p.kind == app::PickKind::Effort) => {
                 app.effort_pick((c as u8 - b'0') as usize);
             }
-            KeyCode::Char(c) if c.is_ascii_digit() && !typing && app.picker.as_ref().is_some_and(|p| p.kind != app::PickKind::Skill) => {
+            KeyCode::Char(c) if c.is_ascii_digit() && !typing => {
                 // number keys pick directly
                 let i = (c as u8 - b'0') as usize;
                 if i >= 1 && i <= n {
@@ -1292,5 +1406,261 @@ mod tests {
         assert!(a.approval_ui.tell.is_none(), "input closed");
         press(&mut a, KeyCode::Esc);
         assert!(a.convo.approval.is_none(), "esc again says no");
+    }
+
+    mod skills_page {
+        use crate::app::{App, Screen};
+        use crate::config::Config;
+        use crate::model::{Backend, Model};
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use std::time::{Duration, Instant};
+
+        fn app() -> App {
+            crate::paths::use_test_root("skpage");
+            let m = Model {
+                name: "t".into(),
+                label: "Test Model".into(),
+                size: String::new(),
+                backend: Backend::LlamaCpp,
+                path: "/nonexistent".into(),
+                mmproj: None,
+                port: 1,
+                ctx: None,
+                threads: None,
+                unit: None,
+                note: None,
+                tools: true,
+            };
+            let mut a = App::bare(Config::default(), vec![m], vec![("".into(), false)]);
+            for (f, n) in [("a", "alpha"), ("b", "beta")] {
+                let d = crate::skills::dir().join(f);
+                std::fs::create_dir_all(&d).unwrap();
+                std::fs::write(d.join("SKILL.md"), format!("---\nname: {n}\ndescription: about {n}\n---\nFirst line of {n}")).unwrap();
+            }
+            a.enter_chat(0);
+            a
+        }
+
+        fn key(a: &mut App, c: KeyCode) {
+            super::super::handle_key(a, KeyEvent::new(c, KeyModifiers::NONE));
+        }
+
+        fn typed(a: &mut App, s: &str) {
+            s.chars().for_each(|c| key(a, KeyCode::Char(c)));
+        }
+
+        fn screen(a: &App, w: u16, h: u16) -> String {
+            let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+            t.draw(|f| crate::ui::draw(f, a)).unwrap();
+            let b = t.backend().buffer();
+            (0..h).map(|y| (0..w).map(|x| b[(x, y)].symbol()).collect::<String>() + "\n").collect()
+        }
+
+        #[test]
+        fn command_opens_the_page_space_toggles_auto_and_esc_goes_back() {
+            let mut a = app();
+            assert!(Config::default().skills_auto.is_empty(), "no skill is auto by default");
+            a.chat_command("/skills");
+            assert!(a.screen == Screen::Skills && a.picker.is_none());
+            let s = screen(&a, 130, 40);
+            for want in ["SKILLS", "alpha", "beta", "folder", "about alpha", "First line of alpha", "space"] {
+                assert!(s.contains(want), "{want}:\n{s}");
+            }
+            key(&mut a, KeyCode::Down);
+            key(&mut a, KeyCode::Char(' '));
+            assert_eq!(a.cfg.skills_auto, ["b"], "by folder");
+            assert_eq!(Config::load().skills_auto, ["b"], "saved");
+            assert!(screen(&a, 130, 40).contains("auto ✓"));
+            key(&mut a, KeyCode::Char(' '));
+            assert!(Config::load().skills_auto.is_empty());
+            key(&mut a, KeyCode::Esc);
+            assert!(a.screen == Screen::Chat);
+            // narrow and tiny windows still draw
+            a.chat_command("/skills");
+            for (w, h) in [(60, 40), (60, 14), (20, 6)] {
+                screen(&a, w, h);
+            }
+        }
+
+        #[test]
+        fn enter_uses_the_skill_in_the_chat_it_came_from() {
+            let mut a = app();
+            a.chat_command("/skills");
+            key(&mut a, KeyCode::Enter);
+            assert!(a.screen == Screen::Chat);
+            assert_eq!(a.active_skill.as_ref().map(|s| s.name.as_str()), Some("alpha"));
+        }
+
+        #[test]
+        fn menu_row_opens_the_page_and_enter_asks_for_a_chat() {
+            let mut a = app();
+            a.screen = Screen::Menu;
+            a.menu_idx = a.models.len() + 2; // settings, profiles, skills
+            assert!(screen(&a, 130, 40).contains("skills"));
+            key(&mut a, KeyCode::Enter);
+            assert!(a.screen == Screen::Skills);
+            key(&mut a, KeyCode::Enter);
+            assert!(a.screen == Screen::Skills && a.active_skill.is_none());
+            assert!(a.toast.as_ref().is_some_and(|(m, _)| m.contains("open a model")));
+            key(&mut a, KeyCode::Esc);
+            assert!(a.screen == Screen::Menu);
+            // the rows after it still do what they say
+            a.menu_idx = a.menu_len() - 1;
+            key(&mut a, KeyCode::Enter);
+            assert!(a.quit);
+        }
+
+        #[test]
+        fn delete_asks_first_and_also_forgets_auto() {
+            let mut a = app();
+            a.chat_command("/skills alpha");
+            a.chat_command("/skills");
+            key(&mut a, KeyCode::Char(' '));
+            key(&mut a, KeyCode::Char('d'));
+            assert!(screen(&a, 100, 40).contains("DELETE SKILL?"));
+            key(&mut a, KeyCode::Char('q'));
+            assert!(!a.quit && crate::skills::dir().join("a").exists(), "q cancels");
+            key(&mut a, KeyCode::Char('d'));
+            key(&mut a, KeyCode::Char('y'));
+            assert!(!crate::skills::dir().join("a").exists());
+            assert_eq!(std::fs::read_dir(crate::skills::trash_dir()).unwrap().count(), 1);
+            assert!(a.cfg.skills_auto.is_empty() && a.active_skill.is_none());
+            assert_eq!(a.skills.rows.len(), 1);
+        }
+
+        #[test]
+        fn broken_link_is_listed_and_deletable() {
+            let mut a = app();
+            std::os::unix::fs::symlink("/nonexistent/skill", crate::skills::dir().join("zz")).unwrap();
+            a.chat_command("/skills");
+            a.skills.idx = 2;
+            assert!(screen(&a, 130, 40).contains("broken"));
+            key(&mut a, KeyCode::Char(' '));
+            key(&mut a, KeyCode::Enter);
+            assert!(a.cfg.skills_auto.is_empty() && a.active_skill.is_none() && a.screen == Screen::Skills);
+            key(&mut a, KeyCode::Char('d'));
+            key(&mut a, KeyCode::Char('y'));
+            assert!(crate::skills::dir().join("zz").symlink_metadata().is_err());
+            assert!(!crate::skills::trash_dir().exists());
+        }
+
+        #[test]
+        fn a_finished_job_keeps_the_same_skill_selected() {
+            let mut a = app();
+            a.chat_command("/skills");
+            key(&mut a, KeyCode::Down); // beta
+            key(&mut a, KeyCode::Char('d'));
+            // a clone ends while the question is open and adds a row above
+            let d = crate::skills::dir().join("0");
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("SKILL.md"), "---\nname: aaa\n---\nx").unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            tx.send(crate::skills::AddReport { added: vec!["0".into()], lines: vec!["done".into()] }).unwrap();
+            a.skills.job = Some(rx);
+            a.cfg.skills_auto = vec!["0".into()]; // a leftover of an older skill
+            a.poll_skills();
+            assert!(a.cfg.skills_auto.is_empty(), "a new skill is never auto");
+            assert_eq!(a.skills.rows[a.skills.idx].name, "beta");
+            key(&mut a, KeyCode::Char('y'));
+            assert!(!crate::skills::dir().join("b").exists() && crate::skills::dir().join("a").exists());
+        }
+
+        #[test]
+        fn url_input_and_background_job() {
+            let mut a = app();
+            a.chat_command("/skills");
+            key(&mut a, KeyCode::Char('a'));
+            typed(&mut a, "file:///q");
+            assert!(!a.quit, "q is typed, not quit");
+            assert!(screen(&a, 100, 40).contains("file:///q"));
+            key(&mut a, KeyCode::Enter);
+            assert!(a.skills.job.is_none() && a.skills.url.is_some(), "refused: the input stays");
+            assert!(a.toast.as_ref().is_some_and(|(m, _)| m.contains("only https")));
+            key(&mut a, KeyCode::Esc);
+            assert!(a.skills.url.is_none() && a.screen == Screen::Skills);
+            // update runs in the background and reports
+            key(&mut a, KeyCode::Char('u'));
+            assert!(a.skills.job.is_some());
+            let t = Instant::now();
+            while a.skills.job.is_some() && t.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(10));
+                a.poll_skills();
+            }
+            assert_eq!(a.skills.report, ["no repos to update (a adds one)"]);
+            assert!(screen(&a, 100, 40).contains("no repos to update"));
+        }
+    }
+
+    fn user_asking(a: &mut App, multi: bool) {
+        a.convo.user_ask = Some(crate::convo::UserAsk {
+            call: ToolCall { id: "u1".into(), name: "ask_user".into(), args: json!({}) },
+            question: "Which?".into(),
+            options: vec!["red".into(), "blue".into()],
+            multi,
+            ticked: vec![false, false],
+        });
+    }
+
+    fn answered(a: &App) -> String {
+        assert!(a.convo.user_ask.is_none(), "popup closed");
+        a.msgs.iter().rev().find(|m| m.role == Role::Tool).expect("tool message").text.clone()
+    }
+
+    fn keys(multi: bool, codes: &[KeyCode]) -> App {
+        let mut a = app();
+        user_asking(&mut a, multi);
+        for c in codes {
+            press(&mut a, *c);
+        }
+        a
+    }
+
+    #[test]
+    fn ask_user_keys_single() {
+        use KeyCode::{Char, Down, Enter, Esc};
+        assert_eq!(answered(&keys(false, &[Char('2')])), "blue");
+        assert_eq!(answered(&keys(false, &[Down, Enter])), "blue");
+        assert_eq!(answered(&keys(false, &[Enter])), "red");
+        assert_eq!(answered(&keys(false, &[Esc])), "user skipped the question");
+        // 3 = other…: type the text; an empty one keeps asking, esc goes back
+        let mut a = keys(false, &[Char('3'), Enter]);
+        assert!(a.convo.user_ask.is_some() && a.approval_ui.tell.is_some());
+        press(&mut a, Char('n'));
+        press(&mut a, Char('o'));
+        press(&mut a, Enter);
+        assert_eq!(answered(&a), "other: no");
+        let a = keys(false, &[Down, Down, Down, Enter, Esc]);
+        assert!(a.convo.user_ask.is_some() && a.approval_ui.tell.is_none());
+        // a key with no option does nothing
+        assert!(keys(false, &[Char('4'), Char('y')]).convo.user_ask.is_some());
+    }
+
+    #[test]
+    fn ask_user_keys_multi() {
+        use KeyCode::{Char, Down, Enter, Esc};
+        let a = keys(true, &[Char('1')]);
+        assert_eq!(a.convo.user_ask.as_ref().unwrap().ticked, vec![true, false], "a number ticks");
+        assert_eq!(answered(&keys(true, &[Char('1'), Char('2'), Enter])), "red\nblue");
+        assert_eq!(answered(&keys(true, &[Char('1'), Char('1'), Char('2'), Enter])), "blue");
+        assert_eq!(answered(&keys(true, &[Down, Char(' '), Enter])), "blue");
+        assert_eq!(answered(&keys(true, &[Down, Enter])), "blue", "nothing ticked: the highlighted one");
+        assert_eq!(answered(&keys(true, &[Char('1'), Char('3'), Char('x'), Enter])), "red\nother: x");
+        assert_eq!(answered(&keys(true, &[Char('1'), Esc])), "user skipped the question");
+    }
+
+    #[test]
+    fn ask_user_gets_keys_and_paste_before_remember() {
+        let mut a = app();
+        let path = crate::memory::global_path();
+        a.remember_ask = Some(vec![(path.clone(), "likes tea".into())]);
+        user_asking(&mut a, false);
+        assert!(!a.remember_on_top() && !a.forget_on_top());
+        press(&mut a, KeyCode::Char('3'));
+        super::handle_paste(&mut a, "two\nlines");
+        assert_eq!(a.approval_ui.tell.as_deref(), Some("two lines"));
+        assert!(a.input.is_empty(), "paste did not reach the chat input");
+        press(&mut a, KeyCode::Enter);
+        assert_eq!(answered(&a), "other: two lines");
+        assert!(a.remember_ask.is_some(), "the memory question is still to be answered");
     }
 }

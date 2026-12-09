@@ -294,7 +294,8 @@ pub(crate) mod tests {
         // `$!` is the pid of the background sleep; `wait` keeps the shell alive.
         let cmd = format!("sleep 31.7 & echo $! > '{}'; wait; echo after", pidfile.display());
         let out = shell(&json!({ "cmd": cmd }), &mut c, &cancel);
-        assert!(t.elapsed() < Duration::from_secs(2));
+        // the cancel waits (up to 4 s) for the pid file, so allow for a slow start under load
+        assert!(t.elapsed() < Duration::from_secs(5));
         assert!(!out.ok && out.text.contains("stopped"), "{}", out.text);
         let pid: i32 = std::fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
         // poll: the killed child is reaped by its parent's init (launchd, PID 1), which can take a moment
@@ -312,10 +313,12 @@ pub(crate) mod tests {
         if unsafe { libc::kill(pid, 0) } == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
             return false;
         }
-        // Linux: field 3 of /proc/<pid>/stat is the state, "Z" = zombie
+        // Linux: field 3 of /proc/<pid>/stat is the state: "Z" = zombie, "X"/"x" = being
+        // reaped right now (parent is releasing it). Both have exited.
         match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-            Ok(stat) => stat.rsplit(')').next().and_then(|rest| rest.split_whitespace().next()) != Some("Z"),
-            Err(_) => true,
+            Ok(stat) => !matches!(stat.rsplit(')').next().and_then(|rest| rest.split_whitespace().next()), Some("Z" | "X" | "x")),
+            // gone between the kill probe and this read: reaped, not running
+            Err(_) => (unsafe { libc::kill(pid, 0) }) == 0,
         }
     }
 

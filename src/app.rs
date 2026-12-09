@@ -14,6 +14,25 @@ pub enum Screen {
     Wizard,
     /// profile manager (setup.rs)
     Profiles,
+    /// skills page
+    Skills,
+}
+
+/// State of the skills page.
+pub struct SkillsPage {
+    /// read when the page opens and after every change
+    pub rows: Vec<crate::skills::Entry>,
+    pub idx: usize,
+    /// the git URL being typed (`a`)
+    pub url: Option<String>,
+    /// the delete question is open
+    pub confirm: bool,
+    /// a clone or pull running in the background
+    pub job: Option<std::sync::mpsc::Receiver<crate::skills::AddReport>>,
+    /// progress or result of add / update / import
+    pub report: Vec<String>,
+    /// where esc goes back to
+    pub from: Screen,
 }
 
 #[derive(PartialEq, Eq, Clone, Copy, Debug)]
@@ -282,8 +301,7 @@ pub struct App {
     pub mem_ask: Option<MemAsk>,
     /// skill switched on for this chat (its instructions go to the model)
     pub active_skill: Option<crate::skills::Skill>,
-    /// skills listed in the /skills picker (read when it opens)
-    pub skill_list: Vec<crate::skills::Skill>,
+    pub skills: SkillsPage,
     /// memory facts waiting for "forget?" confirmation: (file, fact)
     pub forget_ask: Option<Vec<(std::path::PathBuf, String)>>,
     /// facts the model wants saved, waiting for "remember?" (memory = ask): (file, fact)
@@ -385,7 +403,6 @@ pub enum PickKind {
     Effort,
     Profile,
     Export,
-    Skill,
     Mode,
 }
 
@@ -481,6 +498,9 @@ pub fn add_reasoning(body: &mut serde_json::Value, c: &Config) {
         }
     }
 }
+
+/// Told to the model when the `skill` tool is offered.
+const SKILL_NOTE: &str = "You can load a skill with the `skill` tool and ask the user a multiple-choice question with `ask_user`.";
 
 /// System note sent with every request made in plan mode.
 pub const PLAN_NOTE: &str = "You are in PLAN mode. Think the request through, then answer with a clear, \
@@ -600,7 +620,7 @@ pub const COMMANDS: &[Command] = &[
     Command { name: "/effort", aliases: &[], args: "[low|medium|high]", desc: "reasoning effort" },
     Command { name: "/profile", aliases: &["/profiles"], args: "[n|name]", desc: "profiles (no arg: manager)" },
     Command { name: "/keys", aliases: &["/shortcuts"], args: "", desc: "keyboard shortcuts" },
-    Command { name: "/skills", aliases: &["/skill"], args: "[name|off|import]", desc: "use a skill in this chat (no arg: picker)" },
+    Command { name: "/skills", aliases: &["/skill"], args: "[name|off|import]", desc: "use a skill in this chat (no arg: skills page)" },
     Command { name: "/mcp", aliases: &[], args: "[restart <name>]", desc: "MCP servers: status, restart" },
     Command { name: "/exit", aliases: &["/quit"], args: "", desc: "leave chat (back to menu)" },
 ];
@@ -855,7 +875,7 @@ impl App {
             remember_ask: None,
             memory_off_noted: false,
             active_skill: None,
-            skill_list: Vec::new(),
+            skills: SkillsPage { rows: Vec::new(), idx: 0, url: None, confirm: false, job: None, report: Vec::new(), from: Screen::Menu },
             req_chars: 0,
             stats_tab: 0,
             usage_month: String::new(),
@@ -1031,6 +1051,11 @@ impl App {
         if let Some(n) = self.active_skill.as_ref().and_then(crate::skills::note) {
             sys.push(n);
         }
+        let tools = self.models[self.chat_model].tools.then(|| self.tool_schemas());
+        // `skill` is offered only with an auto skill; the line goes with it
+        if tools.as_ref().and_then(|t| t.as_array()).is_some_and(|a| a.iter().any(|t| t["function"]["name"] == "skill")) {
+            sys.push(SKILL_NOTE.to_string());
+        }
         if self.mode == ChatMode::Plan {
             sys.push(PLAN_NOTE.to_string());
         }
@@ -1081,8 +1106,8 @@ impl App {
             "temperature": self.cfg.temp,
         });
         add_reasoning(&mut body, &self.cfg);
-        if model.tools {
-            body["tools"] = self.tool_schemas();
+        if let Some(tools) = tools {
+            body["tools"] = tools;
         }
         (body, n_chars)
     }
@@ -1397,26 +1422,11 @@ impl App {
             "/skills" => {
                 use crate::skills;
                 match arg {
-                    "" => {
-                        self.skill_list = skills::list();
-                        if self.skill_list.is_empty() {
-                            self.sys(format!(
-                                "no skills yet · /skills import copies them from ~/.claude/skills and ~/.config/opencode/skills · or put <name>/SKILL.md in {}",
-                                tilde(&skills::dir())
-                            ));
-                        } else {
-                            let cur = self.active_skill.as_ref().and_then(|a| self.skill_list.iter().position(|s| s.name == a.name)).map_or(0, |i| i + 1);
-                            self.open_picker(PickKind::Skill, cur);
-                        }
-                    }
+                    "" => self.open_skills(),
                     "off" | "none" => self.set_skill(None),
                     "import" => {
-                        let added = skills::import(&skills::import_sources(), &skills::dir());
-                        self.sys(if added.is_empty() {
-                            "import: nothing new (all skills already here)".to_string()
-                        } else {
-                            format!("imported {} skill{}: {}", added.len(), if added.len() == 1 { "" } else { "s" }, added.join(", "))
-                        });
+                        let msg = self.skills_import();
+                        self.sys(msg);
                     }
                     name => {
                         let l = skills::list();
@@ -1493,7 +1503,6 @@ impl App {
             Some(PickKind::Model) => self.models.len(),
             Some(PickKind::Effort) => EFFORT_ROWS,
             Some(PickKind::Profile) => self.prof_list.len() + 1, // + "manage profiles…"
-            Some(PickKind::Skill) => self.skill_list.len() + 1, // "none" first
             Some(PickKind::Mode) => ChatMode::ALL.len(),
             _ => 0,
         }
@@ -1526,10 +1535,6 @@ impl App {
                         self.switch_profile(&slug);
                     }
                 }
-            }
-            PickKind::Skill => {
-                let s = p.idx.checked_sub(1).and_then(|i| self.skill_list.get(i).cloned());
-                self.set_skill(s);
             }
             PickKind::Mode => {
                 if let Some(m) = ChatMode::ALL.get(p.idx) {
@@ -1953,14 +1958,20 @@ impl App {
         }
     }
 
-    /// One popup at a time: a tool approval first, then FORGET?, then REMEMBER?.
+    /// One popup at a time: the agent loop's question (approval, LOOP?,
+    /// ask_user) first, then FORGET?, then REMEMBER?.
     /// The question that is not on top waits.
     pub fn forget_on_top(&self) -> bool {
-        self.forget_ask.is_some() && self.convo.approval.is_none() && self.convo.loop_ask.is_none()
+        self.forget_ask.is_some() && !self.loop_asks()
     }
 
     pub fn remember_on_top(&self) -> bool {
-        self.remember_ask.is_some() && self.convo.approval.is_none() && self.convo.loop_ask.is_none() && self.forget_ask.is_none()
+        self.remember_ask.is_some() && !self.loop_asks() && self.forget_ask.is_none()
+    }
+
+    /// Is the agent loop waiting for an answer (approval, LOOP?, ask_user)?
+    fn loop_asks(&self) -> bool {
+        self.convo.approval.is_some() || self.convo.loop_ask.is_some() || self.convo.user_ask.is_some()
     }
 
     /// "remember?" popup answer: y = save the listed facts, n / esc = skip them.
@@ -2243,6 +2254,170 @@ impl App {
         self.active_skill = s;
     }
 
+    /// Open the skills page (from the menu or `/skills`).
+    pub fn open_skills(&mut self) {
+        // an answer may still raise a question that only the chat draws
+        if self.streaming || self.convo.running.is_some() {
+            self.toast("wait for the answer to finish");
+            return;
+        }
+        self.skills.from = self.screen;
+        self.skills.url = None;
+        self.skills.confirm = false;
+        self.skills.rows.clear(); // start at the top
+        self.skills.idx = 0;
+        if self.skills.job.is_none() {
+            self.skills.report.clear();
+        }
+        self.reload_skills();
+        self.screen = Screen::Skills;
+    }
+
+    /// Re-read the skills; the same one stays selected.
+    fn reload_skills(&mut self) {
+        let sel = self.skills.rows.get(self.skills.idx).map(|e| e.folder.clone());
+        self.skills.rows = crate::skills::entries();
+        let same = sel.and_then(|f| self.skills.rows.iter().position(|e| e.folder == f));
+        self.skills.idx = same.unwrap_or(self.skills.idx).min(self.skills.rows.len().saturating_sub(1));
+    }
+
+    /// Take `folders` out of the auto list. A skill that is deleted or newly
+    /// added must never be loadable by the model until the user says so.
+    fn forget_auto(&mut self, folders: &[String]) {
+        let before = self.cfg.skills_auto.len();
+        self.cfg.skills_auto.retain(|n| !folders.contains(n));
+        if self.cfg.skills_auto.len() != before {
+            self.cfg.save();
+        }
+    }
+
+    /// space: let the model load the selected skill by itself, or not.
+    pub fn skills_toggle_auto(&mut self) {
+        let Some(e) = self.skills.rows.get(self.skills.idx) else { return };
+        let (folder, broken) = (e.folder.clone(), e.broken);
+        if self.cfg.skills_auto.contains(&folder) {
+            self.cfg.skills_auto.retain(|n| *n != folder);
+        } else if broken {
+            self.toast("✗ broken skill: no SKILL.md to load");
+            return;
+        } else {
+            self.cfg.skills_auto.push(folder);
+        }
+        self.cfg.save();
+        if self.cfg.load_err.is_some() {
+            self.toast("✗ not saved: config.toml has an error");
+        }
+    }
+
+    /// ⏎: switch the selected skill on in the chat the page was opened from.
+    pub fn skills_use(&mut self) {
+        let Some(e) = self.skills.rows.get(self.skills.idx) else { return };
+        if e.broken {
+            self.toast("✗ broken skill: no SKILL.md to load");
+        } else if self.skills.from != Screen::Chat {
+            self.toast("open a model first, then /skills");
+        } else {
+            let s = e.skill();
+            self.screen = Screen::Chat;
+            self.set_skill(Some(s));
+        }
+    }
+
+    /// The delete question was answered with yes.
+    pub fn skills_delete(&mut self) {
+        let Some(e) = self.skills.rows.get(self.skills.idx).cloned() else { return };
+        if let Err(err) = crate::skills::remove(&e.folder) {
+            self.toast(format!("✗ {err}"));
+            return;
+        }
+        if self.active_skill.as_ref().is_some_and(|a| a.path == e.path) {
+            self.set_skill(None);
+        }
+        self.reload_skills();
+        self.forget_auto(std::slice::from_ref(&e.folder));
+        let how = if e.link.is_some() { "link removed" } else { "moved to the trash" };
+        self.toast(format!("✓ {}: {how}", e.name));
+    }
+
+    /// `/skills import` and `i`: copy skills from Claude Code / OpenCode.
+    pub fn skills_import(&mut self) -> String {
+        use crate::skills;
+        let before: Vec<String> = skills::entries().into_iter().map(|e| e.folder).collect();
+        let added = skills::import(&skills::import_sources(), &skills::dir());
+        let new: Vec<String> = skills::entries().into_iter().map(|e| e.folder).filter(|f| !before.contains(f)).collect();
+        self.forget_auto(&new);
+        self.reload_skills();
+        if added.is_empty() {
+            "import: nothing new (all skills already here)".to_string()
+        } else {
+            format!("imported {} skill{}: {}", added.len(), if added.len() == 1 { "" } else { "s" }, added.join(", "))
+        }
+    }
+
+    /// Run a git job off the UI thread; `poll_skills` takes its report.
+    fn skills_job(&mut self, what: String, job: impl FnOnce() -> crate::skills::AddReport + Send + 'static) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(job());
+        });
+        self.skills.job = Some(rx);
+        self.skills.report = vec![format!("◐ {what}…")];
+    }
+
+    /// `a` + ⏎: clone a skill repo.
+    pub fn skills_add(&mut self, url: &str) {
+        use crate::skills;
+        if self.skills.job.is_some() {
+            self.toast("git is still running");
+            return;
+        }
+        match skills::repo_name(url) {
+            Err(e) => self.toast(format!("✗ {e}")), // the input stays open
+            Ok(name) => {
+                self.skills.url = None;
+                let (url, to, repos) = (url.to_string(), skills::dir(), skills::repos_dir());
+                self.skills_job(format!("cloning {name}"), move || skills::add(&url, &to, &repos));
+            }
+        }
+    }
+
+    /// `u`: pull every cloned skill repo.
+    pub fn skills_update(&mut self) {
+        use crate::skills;
+        if self.skills.job.is_some() {
+            self.toast("git is still running");
+            return;
+        }
+        let repos = skills::repos_dir();
+        self.skills_job("updating repos".into(), move || {
+            let mut lines = skills::update(&repos);
+            if lines.is_empty() {
+                lines.push("no repos to update (a adds one)".into());
+            }
+            skills::AddReport { added: Vec::new(), lines }
+        });
+    }
+
+    /// Take the result of a finished git job.
+    pub fn poll_skills(&mut self) {
+        use std::sync::mpsc::TryRecvError;
+        let Some(rx) = &self.skills.job else { return };
+        let r = match rx.try_recv() {
+            Ok(r) => r,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => crate::skills::AddReport { added: Vec::new(), lines: vec!["✗ the git job stopped".into()] },
+        };
+        self.skills.job = None;
+        self.forget_auto(&r.added);
+        self.reload_skills();
+        self.skills.report = r.lines;
+        if self.screen != Screen::Skills {
+            if let Some(first) = self.skills.report.first().cloned() {
+                self.queue_toast(first);
+            }
+        }
+    }
+
     /// `/image <file>`: read a picture and keep it for the next message.
     pub fn attach_image(&mut self, arg: &str) {
         if arg.is_empty() {
@@ -2276,9 +2451,9 @@ impl App {
         }
     }
 
-    /// Total selectable rows in the main menu: models + Settings, Profiles, Stats, Quit.
+    /// Total selectable rows in the main menu: models + Settings, Profiles, Skills, Stats, Quit.
     pub fn menu_len(&self) -> usize {
-        self.models.len() + 4
+        self.models.len() + 5
     }
 
     pub fn menu_down(&mut self) {
@@ -2301,6 +2476,8 @@ impl App {
         } else if self.menu_idx == m + 1 {
             self.open_profiles();
         } else if self.menu_idx == m + 2 {
+            self.open_skills();
+        } else if self.menu_idx == m + 3 {
             self.refresh_stats();
             self.screen = Screen::Stats;
         } else {
@@ -3308,9 +3485,9 @@ mod tests {
         a.chat_command("/skills off");
         assert!(a.active_skill.is_none());
         a.chat_command("/skills");
-        assert_eq!(a.picker.as_ref().map(|p| p.kind), Some(PickKind::Skill));
-        a.picker.as_mut().unwrap().idx = 1 + a.skill_list.iter().position(|s| s.name == "tiny").unwrap();
-        a.picker_choose();
+        assert_eq!(a.screen, Screen::Skills);
+        a.skills.idx = a.skills.rows.iter().position(|s| s.name == "tiny").unwrap();
+        a.skills_use();
         assert_eq!(a.active_skill.as_ref().map(|s| s.name.as_str()), Some("tiny"));
     }
 

@@ -46,6 +46,8 @@ pub struct Config {
     pub shell: String,
     /// tool names that always ask first, even in full mode
     pub always_ask: Vec<String>,
+    /// skills (by folder name) the model may load by itself; none by default
+    pub skills_auto: Vec<String>,
     /// set when config.toml exists but does not parse: the defaults are used
     /// for this run only and the file is never overwritten (not saved)
     #[serde(skip)]
@@ -81,6 +83,7 @@ impl Default for Config {
             memory: "off".into(),
             shell: String::new(),
             always_ask: Vec::new(),
+            skills_auto: Vec::new(),
             load_err: None,
         }
     }

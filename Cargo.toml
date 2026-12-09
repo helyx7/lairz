@@ -1,6 +1,6 @@
 [package]
 name = "lairz"
-version = "1.22.0"
+version = "1.23.0"
 edition = "2021"
 description = "LairZ — your own local-AI lair: a fast TUI to manage and chat with local models"
 

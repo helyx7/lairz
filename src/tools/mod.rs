@@ -33,7 +33,7 @@ pub enum Kind {
 
 pub fn kind(name: &str) -> Option<Kind> {
     Some(match name {
-        "read" | "ls" | "glob" | "grep" | "web_fetch" | "server_status" | "server_logs" | "todo" => Kind::Read,
+        "read" | "ls" | "glob" | "grep" | "web_fetch" | "server_status" | "server_logs" | "todo" | "skill" | "ask_user" => Kind::Read,
         "write" | "edit" => Kind::Edit,
         "shell" => Kind::Exec,
         "server_restart" => Kind::Server,
@@ -74,6 +74,25 @@ fn tool(name: &str, desc: &str, props: Value, required: &[&str]) -> Value {
     }})
 }
 
+/// Most skills the `skill` tool lists, and the longest description of one.
+const SKILL_LIST: usize = 60;
+const SKILL_DESC: usize = 120;
+
+/// The `skill` tool, listing the auto skills by folder name. Offered only
+/// when there is at least one, so it is not part of `schemas`.
+pub fn skill_schema(auto: &[crate::skills::Skill]) -> Value {
+    let cut = |s: &str, n: usize| s.chars().take(n).collect::<String>();
+    let mut names = Vec::new();
+    let mut desc = String::from("Load a skill: instructions for one kind of task. Call it before doing that task. Skills:");
+    for s in auto.iter().take(SKILL_LIST) {
+        let folder = s.folder();
+        let own = if s.name == folder { String::new() } else { format!(" ({})", cut(&s.name, SKILL_DESC / 2)) };
+        desc.push_str(&format!("\n- {folder}{own}: {}", cut(&s.desc, SKILL_DESC)));
+        names.push(folder);
+    }
+    tool("skill", &desc, json!({"name": {"type": "string", "enum": names, "description": "the skill to load"}}), &["name"])
+}
+
 /// OpenAI `tools` array. `plan` = read-only tools only.
 pub fn schemas(shell_name: &str, plan: bool) -> Value {
     let s = |d: &str| json!({"type": "string", "description": d});
@@ -90,6 +109,8 @@ pub fn schemas(shell_name: &str, plan: bool) -> Value {
             json!({"items": {"type": "array", "items": {"type": "object", "properties": {"text": s("task"), "done": {"type": "boolean"}}, "required": ["text"]}}}), &["items"]),
         tool("server_status", "Show the local model servers: name, systemd unit, running or not, port, RAM/VRAM.", json!({}), &[]),
         tool("server_logs", "Show the last log lines of a model server's systemd unit.", json!({"unit": s("systemd user unit"), "lines": n("how many lines, max 200")}), &["unit"]),
+        tool("ask_user", "Ask the user a multiple-choice question and wait for the answer. They can also type their own.",
+            json!({"question": s("the question"), "options": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 4, "description": "2 to 4 answers to choose from"}, "multi": {"type": "boolean", "description": "true: they may choose several"}}), &["question", "options"]),
         tool("write", "Create or overwrite a file. An existing file must be read first.", json!({"path": s("file path"), "content": s("full new content")}), &["path", "content"]),
         tool("edit", "Replace one exact piece of text in a file. `old` must occur exactly once.", json!({"path": s("file path"), "old": s("exact text to replace"), "new": s("replacement")}), &["path", "old", "new"]),
         tool("shell", &format!("Run a command in the user's shell ({shell_name}, so use {shell_name} syntax). Non-interactive: no prompts, use flags like --noconfirm only when allowed. Default timeout 120 s, max 600 s."),
