@@ -2,6 +2,7 @@
 //! Strict: anything the shell splitter cannot read cleanly asks.
 use super::{kind, resolve_path, Kind, ToolCall, ToolCtx};
 use crate::app::ChatMode;
+use crate::mcp::{self, Class, Rule};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +36,60 @@ pub fn grant_key(call: &ToolCall, ctx: &ToolCtx) -> String {
         "edit" | "write" => resolve_path(a["path"].as_str().unwrap_or(""), ctx).to_string_lossy().into_owned(),
         "server_restart" => a["unit"].as_str().unwrap_or("").to_string(),
         n => n.to_string(),
+    }
+}
+
+/// Grant key of an MCP call. Read and always-ask: the name alone. Write and
+/// unlisted tools: name + every path-like argument (see `mcp::path_values`), so
+/// "allow for this chat" covers those paths only. A call with no path-like
+/// argument is keyed on its exact arguments, so the grant covers that call only.
+pub fn mcp_grant_key(call: &ToolCall, rule: &Rule) -> String {
+    match rule.class {
+        Class::Read | Class::Always => call.name.clone(),
+        Class::Write | Class::Unlisted => {
+            let vals = mcp::path_values(&call.args, &rule.path_args);
+            if vals.is_empty() {
+                return crate::convo::call_key(call);
+            }
+            let parts: Vec<String> = vals
+                .iter()
+                .map(|(k, v)| format!("{k}={}", v.as_deref().map(mcp::normalized).unwrap_or_else(|| "\u{0}non-string".into())))
+                .collect();
+            format!("{}\n{}", call.name, parts.join("\n"))
+        }
+    }
+}
+
+/// True when the call has every configured path argument, and every path-like
+/// value is inside `free_write`. No configured path argument = never inside.
+fn mcp_paths_inside(args: &serde_json::Value, rule: &Rule) -> bool {
+    !rule.path_args.is_empty()
+        && rule.path_args.iter().all(|k| args.get(k).is_some())
+        && mcp::path_values(args, &rule.path_args).iter().all(|(_, v)| v.as_deref().is_some_and(|p| mcp::inside_free_write(p, &rule.free_write)))
+}
+
+/// Permission for an MCP tool. Plan: read tools only. Always: always asks (never
+/// granted). Read: runs. Write: runs in full, and in auto when its paths are inside
+/// `free_write`; otherwise asks. Unlisted tools never get the path exemption.
+pub fn check_mcp(call: &ToolCall, mode: ChatMode, grants: &[Grant], rule: &Rule) -> Verdict {
+    if mode == ChatMode::Plan && rule.class != Class::Read {
+        return Verdict::Refuse("plan mode: read-only tools only".into());
+    }
+    match rule.class {
+        Class::Read => Verdict::Run,
+        Class::Always => Verdict::AlwaysAsk(format!("{} {} always asks", rule.server, rule.tool)),
+        Class::Write | Class::Unlisted => {
+            let key = mcp_grant_key(call, rule);
+            if grants.iter().any(|g| g.tool == call.name && g.key == key) {
+                return Verdict::Run;
+            }
+            let inside = rule.class == Class::Write && mcp_paths_inside(&call.args, rule);
+            match mode {
+                ChatMode::Full => Verdict::Run,
+                ChatMode::AutoEdit if inside => Verdict::Run,
+                _ => Verdict::Ask,
+            }
+        }
     }
 }
 
@@ -491,6 +546,134 @@ mod tests {
         assert_eq!(check(&own, ChatMode::Full, &c, &[], &[]), Verdict::Run);
         assert_eq!(check(&own, ChatMode::AutoEdit, &c, &[], &[]), Verdict::Ask);
         assert!(always(&check(&other, ChatMode::Full, &c, &[], &[])));
+    }
+
+    fn mrule(class: crate::mcp::Class) -> crate::mcp::Rule {
+        crate::mcp::Rule {
+            server: "notes".into(),
+            tool: "write_note".into(),
+            class,
+            path_args: vec!["path".into()],
+            free_write: vec!["Vault/AI".into()],
+        }
+    }
+    fn mcall(args: serde_json::Value) -> ToolCall {
+        ToolCall { id: "m1".into(), name: "mcp__notes__write_note".into(), args }
+    }
+    fn mc(call: &ToolCall, mode: ChatMode, grants: &[Grant], rule: crate::mcp::Rule) -> Verdict {
+        check_mcp(call, mode, grants, &rule)
+    }
+
+    #[test]
+    fn mcp_verdict_table() {
+        use crate::mcp::Class::*;
+        let inside = mcall(json!({"path": "Vault/AI/a.md", "body": "x"}));
+        let outside = mcall(json!({"path": "Vault/AIX/a.md"}));
+        let none = mcall(json!({"body": "x"}));
+        let read = mcall(json!({"path": "anything"}));
+        // (call, class, mode, want) — Plan refuses every non-read tool
+        let rows: Vec<(&ToolCall, crate::mcp::Class, ChatMode, &str)> = vec![
+            (&read, Read, ChatMode::Plan, "run"),
+            (&read, Read, ChatMode::Ask, "run"),
+            (&read, Read, ChatMode::Full, "run"),
+            (&inside, Write, ChatMode::Plan, "refuse"),
+            (&inside, Write, ChatMode::Ask, "ask"),
+            (&inside, Write, ChatMode::AutoEdit, "run"),
+            (&inside, Write, ChatMode::Full, "run"),
+            (&outside, Write, ChatMode::Ask, "ask"),
+            (&outside, Write, ChatMode::AutoEdit, "ask"),
+            (&outside, Write, ChatMode::Full, "run"),
+            (&none, Write, ChatMode::AutoEdit, "ask"),
+            (&none, Write, ChatMode::Full, "run"),
+            (&inside, Unlisted, ChatMode::AutoEdit, "ask"),
+            (&inside, Unlisted, ChatMode::Full, "run"),
+            (&inside, Always, ChatMode::Ask, "always"),
+            (&inside, Always, ChatMode::Full, "always"),
+            (&inside, Always, ChatMode::Plan, "refuse"),
+        ];
+        for (call, class, mode, want) in rows {
+            let v = mc(call, mode, &[], mrule(class));
+            let got = match v {
+                Verdict::Run => "run",
+                Verdict::Ask => "ask",
+                Verdict::AlwaysAsk(_) => "always",
+                Verdict::Refuse(_) => "refuse",
+            };
+            assert_eq!(got, want, "{class:?} {mode:?} {} → {v:?}", call.args);
+        }
+    }
+
+    #[test]
+    fn mcp_always_reason_names_server_and_tool() {
+        let v = mc(&mcall(json!({})), ChatMode::Full, &[], crate::mcp::Rule { class: crate::mcp::Class::Always, ..mrule(crate::mcp::Class::Always) });
+        assert_eq!(v, Verdict::AlwaysAsk("notes write_note always asks".into()));
+    }
+
+    #[test]
+    fn mcp_grant_is_per_path_for_write_tools() {
+        let c = inside_call("Vault/AI/a.md");
+        let key = mcp_grant_key(&c, &mrule(crate::mcp::Class::Write));
+        let g = vec![Grant { tool: c.name.clone(), key, scope: Scope::Chat }];
+        assert_eq!(mc(&c, ChatMode::Ask, &g, mrule(crate::mcp::Class::Write)), Verdict::Run, "same path granted");
+        let other = mcall(json!({"path": "Vault/AI/b.md"}));
+        assert_eq!(mc(&other, ChatMode::Ask, &g, mrule(crate::mcp::Class::Write)), Verdict::Ask, "other path asks");
+        let outside = mcall(json!({"path": "Vault/AIX/a.md"}));
+        assert_eq!(mc(&outside, ChatMode::Ask, &g, mrule(crate::mcp::Class::Write)), Verdict::Ask, "outside path asks");
+    }
+
+    #[test]
+    fn auto_mode_checks_every_path_like_argument() {
+        // a second destination outside free_write (not in path_args) must ask in auto
+        let mv = mcall(json!({"path": "Vault/AI/a.md", "newPath": "Other/x.md"}));
+        assert_eq!(mc(&mv, ChatMode::AutoEdit, &[], mrule(crate::mcp::Class::Write)), Verdict::Ask);
+        let ok = mcall(json!({"path": "Vault/AI/a.md", "newPath": "Vault/AI/b.md", "body": "x"}));
+        assert_eq!(mc(&ok, ChatMode::AutoEdit, &[], mrule(crate::mcp::Class::Write)), Verdict::Run);
+        let arr = mcall(json!({"path": "Vault/AI/a.md", "paths": ["Vault/AI/b.md", "../x.md"]}));
+        assert_eq!(mc(&arr, ChatMode::AutoEdit, &[], mrule(crate::mcp::Class::Write)), Verdict::Ask, "one bad element asks");
+        let back = mcall(json!({"path": "Vault/AI/a\\..\\..\\x.md"}));
+        assert_eq!(mc(&back, ChatMode::AutoEdit, &[], mrule(crate::mcp::Class::Write)), Verdict::Ask, "backslash asks");
+        let abs = mcall(json!({"path": "/Vault/AI/a.md"}));
+        assert_eq!(mc(&abs, ChatMode::AutoEdit, &[], mrule(crate::mcp::Class::Write)), Verdict::Ask, "absolute asks");
+    }
+
+    #[test]
+    fn auto_mode_checks_nested_destinations() {
+        let nested = mcall(json!({"path": "Vault/AI/a.md", "ops": [{"path": "secret/x.md"}]}));
+        assert_eq!(mc(&nested, ChatMode::AutoEdit, &[], mrule(crate::mcp::Class::Write)), Verdict::Ask);
+        let dst = mcall(json!({"path": "Vault/AI/a.md", "dst": "secret/x.md"}));
+        assert_eq!(mc(&dst, ChatMode::AutoEdit, &[], mrule(crate::mcp::Class::Write)), Verdict::Ask);
+    }
+
+    #[test]
+    fn chat_grant_on_one_destination_does_not_cover_another() {
+        let a = mcall(json!({"path": "Vault/AI/a.md", "newPath": "Vault/AI/b.md"}));
+        let g = vec![Grant { tool: a.name.clone(), key: mcp_grant_key(&a, &mrule(crate::mcp::Class::Write)), scope: Scope::Chat }];
+        assert_eq!(mc(&a, ChatMode::Ask, &g, mrule(crate::mcp::Class::Write)), Verdict::Run);
+        let other = mcall(json!({"path": "Vault/AI/a.md", "newPath": "Vault/AI/c.md"}));
+        assert_eq!(mc(&other, ChatMode::Ask, &g, mrule(crate::mcp::Class::Write)), Verdict::Ask);
+    }
+
+    #[test]
+    fn grant_for_a_call_without_paths_is_for_that_exact_call() {
+        // path_args configured, but this call has none: the grant is the exact arguments
+        let rule = mrule(crate::mcp::Class::Write);
+        let first = mcall(json!({"body": "x"}));
+        let g = vec![Grant { tool: first.name.clone(), key: mcp_grant_key(&first, &rule), scope: Scope::Chat }];
+        assert_eq!(mc(&first, ChatMode::Ask, &g, rule.clone()), Verdict::Run);
+        let same_tool_other_args = mcall(json!({"body": "y"}));
+        assert_eq!(mc(&same_tool_other_args, ChatMode::Ask, &g, rule.clone()), Verdict::Ask);
+    }
+
+    #[test]
+    fn mcp_grant_key_is_server_and_tool_for_read() {
+        let r = mcall(json!({"path": "x"}));
+        assert_eq!(mcp_grant_key(&r, &mrule(crate::mcp::Class::Read)), "mcp__notes__write_note");
+        let w = mcall(json!({"path": "Vault/AI//./a.md"}));
+        assert_eq!(mcp_grant_key(&w, &mrule(crate::mcp::Class::Write)), "mcp__notes__write_note\npath=Vault/AI/a.md");
+    }
+
+    fn inside_call(p: &str) -> ToolCall {
+        mcall(json!({"path": p}))
     }
 
     #[test]

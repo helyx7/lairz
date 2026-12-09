@@ -1848,8 +1848,27 @@ fn draw_loop_ask(f: &mut Frame, area: Rect, app: &App) {
     );
 }
 
+/// Most rendered rows of a tool's arguments the approval popup shows.
+const APPROVAL_ARG_ROWS: usize = 12;
+
+/// Rows of a tool's arguments for the approval popup: the JSON, wrapped to `inner`
+/// columns, at most `APPROVAL_ARG_ROWS` rows. Text past that is counted, not drawn.
+fn approval_arg_rows(a: &serde_json::Value, inner: usize) -> Vec<String> {
+    let pretty = secrets::shown(&serde_json::to_string_pretty(a).unwrap_or_default());
+    // every row holds at least one character, so this many characters cover the rows shown
+    let shown: String = pretty.chars().take(APPROVAL_ARG_ROWS * inner.max(1)).collect();
+    let left = pretty.chars().count() - shown.chars().count();
+    let mut rows: Vec<String> = shown.lines().flat_map(|l| wrap(l, inner)).collect();
+    if rows.len() > APPROVAL_ARG_ROWS || left > 0 {
+        rows.truncate(APPROVAL_ARG_ROWS);
+        rows.push(format!("… ({left} more characters cut)"));
+    }
+    rows
+}
+
 /// Permission question over the chat: the tool and what it will do, then
 /// the answers (keys 1-4, ↑↓ + ⏎). Long bodies scroll with PgUp / PgDn.
+/// The body is the tool's diff, or its arguments capped by `approval_arg_rows`.
 fn draw_approval(f: &mut Frame, area: Rect, app: &App) {
     use crate::convo::{shown_options, OPTIONS};
     let Some(ap) = &app.convo.approval else { return };
@@ -1873,10 +1892,10 @@ fn draw_approval(f: &mut Frame, area: Rect, app: &App) {
             plain(&arg("path"), Style::default().fg(th().dim), &mut body);
             diff_body(&ap.diff, inner, &mut body);
         }
+        // MCP and other argument-only tools: the arguments as JSON, first lines only
         _ => {
-            let pretty = secrets::shown(&serde_json::to_string_pretty(a).unwrap_or_default());
-            for l in pretty.lines() {
-                plain(l, Style::default().fg(FG), &mut body);
+            for row in approval_arg_rows(a, inner) {
+                body.push(Line::from(Span::styled(row, Style::default().fg(FG))));
             }
         }
     }
@@ -3154,6 +3173,17 @@ mod tool_view_tests {
             }
         }
         panic!("{needle} not drawn");
+    }
+
+    #[test]
+    fn approval_args_are_capped_by_rows() {
+        let big = json!({"path": "a.md", "body": "x".repeat(50 * 1024)});
+        let rows = super::approval_arg_rows(&big, 40);
+        assert!(rows.len() <= super::APPROVAL_ARG_ROWS + 1, "{} rows", rows.len());
+        assert!(rows.last().unwrap().contains("more"), "{:?}", rows.last());
+        assert!(rows.iter().all(|r| r.chars().count() <= 40), "rows fit the popup width");
+        let small = json!({"path": "a.md"});
+        assert!(super::approval_arg_rows(&small, 40).iter().all(|r| !r.contains("more")));
     }
 
     #[test]

@@ -1,5 +1,5 @@
 # MAP — LairZ
-Updated: 2026-12-09 (v1.19.2.0: loop check with LOOP? popup; memory off/ask/auto, chat line cache, toast queue)
+Updated: 2026-12-09 (v1.22.0.0: MCP servers from mcp.toml, /mcp, shared-brain pointer)
 
 ## What it is
 Rust + ratatui TUI to chat with local llama.cpp models, start/stop their systemd user servers, and show GPU/usage stats. Binary `lairz` (was Zoko57).
@@ -23,7 +23,10 @@ Rust + ratatui TUI to chat with local llama.cpp models, start/stop their systemd
 - `src/tools/exec.rs` — `shell` (uses config `shell`), `read`, `write`, `edit`, `todo`
 - `src/tools/search.rs` — `ls`, `glob`, `grep`
 - `src/tools/web.rs` — `web_fetch`
-- `src/tools/guard.rs` — permission check per mode + always-ask list (`always_ask` in config)
+- `src/tools/guard.rs` — permission check per mode + always-ask list (`always_ask` in config); `check_mcp` + `mcp_grant_key` for MCP tools (read / write / always_ask classes, free_write path rule)
+- `src/mcp/mod.rs` — `mcp.toml` parsing (`ServerCfg`, `load`), tool names `mcp__<server>__<tool>`, `classify` / `Rule`, path rule (`free_write`, `path_args`), `Manager` (per-server Starting|Ready|Error|Disabled; `start_all`, `restart`, `rows` for `/mcp`, `brain_note` for the system message, `shutdown`; process groups killed on exit)
+- `src/mcp/client.rs` — one stdio MCP server process: JSON-RPC lines, initialize + tools/list (paged), `call` with timeout and cancel; skips non-JSON lines; process group per server
+- `src/mcp/fake.rs` — fake MCP server (test knobs in its header); `lairz fake-mcp <script>` debug subcommand
 - `src/tools/secrets.rs` — secret masking for the chat view (`mask`, display only) + refusal of `web_fetch` URLs containing a seen secret
 - `src/tools/parse.rs` — streamed tool-call parsing and repair of broken JSON arguments
 - `src/tools/fake.rs` — fake llama-server (SSE) for tests + `lairz fake-server` debug subcommand; test knobs `close_early` (drop the connection mid-answer), `stall_ms` (silent server)
@@ -39,6 +42,7 @@ Rust + ratatui TUI to chat with local llama.cpp models, start/stop their systemd
 - `src/macos.rs` — macOS probes + parsers (Mach CPU ticks, `vm_stat`, `sysctl`, `ps`, `system_profiler`, `ioreg`, `sw_vers`); `run()` = command with timeout
 - `src/paths.rs` — config/data dirs, old zoko57 migration (temp dir + rename), test root, `write_atomic` (temp + rename, follows symlinks) used by every save
 - `src/memory.rs` — global + per-profile `memory.md`, `<remember>`/`<forget>` tags; `accept` + `add` split, `would_save` checks without writing. The mode itself is `Settings.memory` (`profile.rs`, default `off`; `config.rs` for the global default)
+- `src/signals.rs` — SIGHUP/SIGTERM/SIGINT handlers: set a flag only; the loop in `run` treats it as `q` (clean exit, MCP groups killed)
 - `src/skills.rs` — `SKILL.md` skills from `~/.config/lairz/skills`
 - `src/stats.rs` — GPU (nvidia-smi), RAM/VRAM, per-unit memory, running servers
 - `src/usage.rs` — token history `~/.local/share/lairz/usage/YYYY-MM.jsonl`
@@ -80,5 +84,5 @@ Rust + ratatui TUI to chat with local llama.cpp models, start/stop their systemd
 - macOS has not run on a real Mac yet; CI `macos` job is the only real test.
 
 ## History & next
-- Session history + decisions: Obsidian `~/Note-Zoko/Work/LairZ/History.md` (this map is linked there as `MAP.md`).
+- Session history + decisions: kept in the owner's notes, outside the repo.
 - Open work: `gh issue list -R helyx7/lairz` (label `next-session`).

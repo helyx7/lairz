@@ -9,7 +9,7 @@
 </pre>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-1.19.2.0-ee2c2c">
+  <img alt="version" src="https://img.shields.io/badge/version-1.22.0.0-ee2c2c">
   <img alt="rust" src="https://img.shields.io/badge/rust-%E2%89%A51.88-ee2c2c?logo=rust&logoColor=white">
   <img alt="tui" src="https://img.shields.io/badge/TUI-ratatui-8c1818">
   <img alt="platform" src="https://img.shields.io/badge/linux-CachyOS%20%C2%B7%20Arch%20%C2%B7%20Fedora%20%C2%B7%20Debian%20%C2%B7%20NixOS-111111?logo=linux&logoColor=white">
@@ -46,7 +46,7 @@ What a fresh install looks like (default LAIRZ profile, Blood theme, skull; the 
   ████  █  █  ███  █  █  ████     ████▄▄▄▄████
   ▀▀▀▀  ▀  ▀  ▀▀▀  ▀  ▀  ▀▀▀▀     ████████████
                                    ▀▀ ▀▀ ▀▀ ▀▀
-  LAIRZ  ·  local AI model manager  ·  v1.19.2.0
+  LAIRZ  ·  local AI model manager  ·  v1.22.0.0
 
    ▌ 1 ○ Example 8B (edit me)        missing   :8080 llama.cpp
 
@@ -368,6 +368,7 @@ Each model shows `●` when its server is up (`○` down) and its size. On a wid
 | `/undo` | remove the last question + answer |
 | `/export [file]` | save the chat as Markdown (no arg: popup with a default path) |
 | `/skills [name\|off\|import]` | use a skill in this chat (no arg: picker) |
+| `/mcp [restart <name>]` | MCP servers: status; restart one |
 | `/remember [global] <fact>` | save a fact (profile memory, or global) |
 | `/memory` (`/mem`) | show what is remembered |
 | `/forget <words>` | forget matching facts (asks first) |
@@ -407,6 +408,35 @@ Per model, `tools = false` in `models.toml` turns tools off for that model (use 
 - **Secrets are hidden on screen.** Tokens (GitHub, OpenAI-style `sk-`, Slack, AWS keys), JWTs, private key blocks and `password` / `token` / `secret` / `api_key` values show as `•••masked•••` in the chat. The local model still gets the real text.
 - **`web_fetch` refuses** a URL that contains a secret seen in this chat.
 - **Approval popup shows a diff.** For `edit` and `write`, the popup shows a red/green unified diff of the change before you allow it.
+
+### MCP servers
+
+LairZ can use [MCP](https://modelcontextprotocol.io) servers (stdio) as extra tools. Nothing runs unless `mcp.toml` exists in `~/.config/lairz/`. Example, with placeholder names and paths:
+
+```toml
+[servers.notes]
+command = "npx"
+args = ["-y", "example-notes-mcp@1.0.0", "/path/to/vault"]
+read_tools = ["read_note", "search_notes"]
+write_tools = ["write_note", "patch_note"]
+always_ask_tools = ["delete_note", "move_note"]
+path_args = ["path"]
+free_write = ["AI"]
+hub = "AI/_index.md"
+```
+
+- **Names.** A server's tools show as `mcp__<server>__<tool>` (here `mcp__notes__read_note`). Server names use `a-z`, `0-9`, `_` and `-`, and no double `__`.
+- **`read_tools`** never ask, and run in `plan` mode too.
+- **`write_tools`**: not available in plan; ask in ask mode; in auto they run without asking only when every path is inside `free_write`, else ask; full runs them.
+- **`always_ask_tools`** always ask, even in full mode.
+- **Unlisted tools** count as writes with no path: they ask, and run only in full mode.
+- **`path_args`** names the arguments that hold a vault-relative path. A write runs without asking only if every path-like argument (the `path_args` names, or names such as `path`, `file`, `dir`, `target`) is inside `free_write`. `free_write` lists folder prefixes, matched by whole path component (`AI` does not match `AIX`). A path with `..` or a leading `/` is outside.
+- **Rule for `write_tools`:** List a tool in write_tools only if every path it writes is in an argument named in path_args (or an obvious path name); other tools always ask.
+- **`allowed_tools`** (optional) limits which of the server's tools reach the model. Use it for servers with huge tool lists.
+- **`enabled`** (default `true`), **`timeout_s`** (per request, default 30).
+- **`hub`** (optional) is the entry note of your shared notes. When the server is ready, the model is told to read that note first, with the server's read tool, before it reads anything else. This line is sent even with `memory = "off"`.
+- **`/mcp`** lists the servers and their state; `/mcp restart <name>` starts one again (not while a tool is running). Changes to `mcp.toml` take effect when LairZ starts.
+- A server that fails to start or times out does not block the chat: its tools are left out and `/mcp` shows why. MCP servers are stopped when LairZ quits, including when its terminal closes (SIGHUP/SIGTERM). After a hard kill (SIGKILL) a server stops when its input closes, if it follows the MCP spec.
 
 ## Keys
 
