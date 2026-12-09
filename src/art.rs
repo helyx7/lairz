@@ -263,11 +263,19 @@ pub fn import(path: &str) -> Result<Vec<String>, String> {
     } else {
         // read at most 1 MiB: art is small, a huge file is a mistake
         use std::io::Read;
-        let mut text = String::new();
+        let mut bytes = Vec::new();
         std::fs::File::open(&p)
-            .and_then(|f| f.take(1 << 20).read_to_string(&mut text))
+            .and_then(|f| f.take(1 << 20).read_to_end(&mut bytes))
             .map_err(|e| format!("cannot read: {e}"))?;
-        fit_text(&text)
+        let text = match std::str::from_utf8(&bytes) {
+            Ok(t) => t,
+            // the cut itself split a character: keep the whole characters before it
+            Err(e) if e.error_len().is_none() => {
+                std::str::from_utf8(&bytes[..e.valid_up_to()]).unwrap_or("")
+            }
+            Err(e) => return Err(format!("cannot read: {e}")),
+        };
+        fit_text(text)
     }
 }
 
@@ -356,5 +364,21 @@ mod tests {
         assert!(out.len() <= MAX_ROWS);
         assert!(out.iter().any(|r| r.contains('█')));
         assert!(width(&out) <= MAX_COLS + 2);
+    }
+
+    #[test]
+    fn big_text_cut_inside_a_multibyte_char_still_imports() {
+        // 1 MiB cut lands between the two bytes of "é" (C3 A9)
+        let dir = crate::paths::use_test_root("art-big");
+        let p = dir.join("big.txt");
+        let mut bytes = Vec::new();
+        for i in 0..((1 << 20) - 1) {
+            bytes.push(if i % 80 == 79 { b'\n' } else { b'a' });
+        }
+        bytes.extend_from_slice("é".as_bytes());
+        bytes.extend_from_slice(b"\nmore\n");
+        std::fs::write(&p, &bytes).unwrap();
+        let rows = import(p.to_str().unwrap()).expect("big text imports");
+        assert!(!rows.is_empty());
     }
 }

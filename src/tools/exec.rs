@@ -235,8 +235,23 @@ pub(crate) mod tests {
         let mut c = ctx("sh-cwd");
         let out = shell(&json!({"cmd": "echo $PWD"}), &mut c, &no());
         assert!(out.ok, "{}", out.text);
-        assert_eq!(out.text.lines().next().unwrap(), c.cwd.to_str().unwrap());
+        // macOS: /var is a symlink to /private/var, the shell reports the real path
+        let real = c.cwd.canonicalize().unwrap();
+        assert_eq!(out.text.lines().next().unwrap(), real.to_str().unwrap());
         assert!(out.text.contains("exit code 0"));
+    }
+
+    #[test]
+    fn shell_cwd_through_symlink_runs_in_real_dir() {
+        let root = crate::paths::use_test_root("sh-symlink");
+        let real = root.join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let mut c = ToolCtx { cwd: link, shell: PathBuf::from("/bin/sh"), ..Default::default() };
+        let out = shell(&json!({"cmd": "pwd -P"}), &mut c, &no());
+        assert!(out.ok, "{}", out.text);
+        assert_eq!(out.text.lines().next().unwrap(), real.canonicalize().unwrap().to_str().unwrap());
     }
 
     #[test]
@@ -260,20 +275,48 @@ pub(crate) mod tests {
     #[test]
     fn shell_cancel() {
         let mut c = ctx("sh-cancel");
+        let pidfile = c.cwd.join("child.pid");
         let cancel = no();
         let c2 = cancel.clone();
+        let pf = pidfile.clone();
+        // cancel once the shell has started its child and written the child's pid
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(200));
+            for _ in 0..400 {
+                if std::fs::read_to_string(&pf).is_ok_and(|s| s.trim().parse::<i32>().is_ok()) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
             c2.store(true, Ordering::SeqCst);
         });
         let t = Instant::now();
-        // child of the shell too: killing the group must take both
-        let out = shell(&json!({"cmd": "sleep 31.7; echo after"}), &mut c, &cancel);
+        // the shell's child (sleep) must die too: killing the group takes both.
+        // `$!` is the pid of the background sleep; `wait` keeps the shell alive.
+        let cmd = format!("sleep 31.7 & echo $! > '{}'; wait; echo after", pidfile.display());
+        let out = shell(&json!({ "cmd": cmd }), &mut c, &cancel);
         assert!(t.elapsed() < Duration::from_secs(2));
         assert!(!out.ok && out.text.contains("stopped"), "{}", out.text);
-        std::thread::sleep(Duration::from_millis(100));
-        let left = std::process::Command::new("pgrep").args(["-f", "sleep 31.7"]).output().unwrap();
-        assert!(left.stdout.is_empty(), "child left running");
+        let pid: i32 = std::fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
+        // poll: the killed child is reaped by its parent's init (launchd, PID 1), which can take a moment
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while process_running(pid) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!process_running(pid), "child {pid} left running");
+    }
+
+    /// True while `pid` exists and has not exited. A killed child that nobody has
+    /// reaped yet is a zombie: it has exited, so it does not count as running.
+    fn process_running(pid: i32) -> bool {
+        // kill(pid, 0) only probes: -1 with ESRCH means no such process
+        if unsafe { libc::kill(pid, 0) } == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+            return false;
+        }
+        // Linux: field 3 of /proc/<pid>/stat is the state, "Z" = zombie
+        match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => stat.rsplit(')').next().and_then(|rest| rest.split_whitespace().next()) != Some("Z"),
+            Err(_) => true,
+        }
     }
 
     #[test]

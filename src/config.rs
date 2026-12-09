@@ -40,6 +40,8 @@ pub struct Config {
     pub pc_info: bool,
     /// permission mode: plan | ask | auto | full (full is saved as auto)
     pub mode: String,
+    /// chat memory: off (nothing sent or saved) | ask (popup first) | auto
+    pub memory: String,
     /// shell for the shell tool: empty = $SHELL, else the path given
     pub shell: String,
     /// tool names that always ask first, even in full mode
@@ -76,6 +78,7 @@ impl Default for Config {
             budget_medium: 8192,
             pc_info: true,
             mode: default_mode(),
+            memory: "off".into(),
             shell: String::new(),
             always_ask: Vec::new(),
             load_err: None,

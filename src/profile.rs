@@ -32,6 +32,8 @@ pub struct Settings {
     pub last_model: String,
     /// permission mode: plan | ask | auto (full is saved as auto)
     pub mode: String,
+    /// chat memory: off | ask | auto (off unless the profile says otherwise)
+    pub memory: String,
 }
 
 impl Default for Settings {
@@ -51,6 +53,7 @@ impl Settings {
             color: c.color.clone(),
             last_model: c.last_model.clone(),
             mode: c.mode.clone(),
+            memory: c.memory.clone(),
         }
     }
 
@@ -63,6 +66,7 @@ impl Settings {
         c.color = self.color.clone();
         c.last_model = self.last_model.clone();
         c.mode = self.mode.clone();
+        c.memory = self.memory.clone();
     }
 }
 
@@ -435,5 +439,15 @@ mod tests {
         assert!(delete("../x").is_err());
         assert_eq!(list().len(), 3);
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn memory_is_off_unless_the_profile_says_so() {
+        assert_eq!(Settings::default().memory, "off");
+        assert_eq!(Profile::fresh().settings.memory, "off");
+        // a profile.toml written before the setting existed
+        let p: Profile = toml::from_str("name = \"X\"\n[settings]\neffort = \"low\"\n").unwrap();
+        assert_eq!(p.settings.memory, "off");
+        assert_eq!(p.settings.effort, "low");
     }
 }

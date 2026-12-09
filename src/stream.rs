@@ -22,13 +22,18 @@ pub enum Ev {
 }
 
 pub fn spawn(url: String, body: String) -> Receiver<Ev> {
+    // per-read timeout (no total limit): a long answer may stream for as
+    // long as it needs, but a server that goes silent for 10 min fails
+    spawn_with_timeout(url, body, Duration::from_secs(600))
+}
+
+/// `spawn` with the per-read timeout given (tests use a short one).
+pub fn spawn_with_timeout(url: String, body: String, read_timeout: Duration) -> Receiver<Ev> {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
-        // per-read timeout (no total limit): a long answer may stream for as
-        // long as it needs, but a server that goes silent for 10 min fails
         let agent = ureq::AgentBuilder::new()
             .timeout_connect(Duration::from_secs(30))
-            .timeout_read(Duration::from_secs(600))
+            .timeout_read(read_timeout)
             .build();
         let req = agent.post(&url).set("Content-Type", "application/json");
         match req.send_string(&body) {
@@ -45,6 +50,7 @@ pub fn spawn(url: String, body: String) -> Receiver<Ev> {
 /// collected and sent as one `ToolCalls` (or `BadCall`) just before `Done`.
 fn pump<R: BufRead>(reader: R, tx: &Sender<Ev>) {
     let mut acc = ToolAcc::default();
+    let mut saw_done = false;
     for line in reader.lines() {
         let line = match line {
             Ok(x) => x,
@@ -56,6 +62,7 @@ fn pump<R: BufRead>(reader: R, tx: &Sender<Ev>) {
         };
         let Some(d) = line.strip_prefix("data: ") else { continue };
         if d.trim() == "[DONE]" {
+            saw_done = true;
             break;
         }
         let Ok(v) = serde_json::from_str::<serde_json::Value>(d) else { continue };
@@ -79,6 +86,11 @@ fn pump<R: BufRead>(reader: R, tx: &Sender<Ev>) {
         if sent.is_err() {
             return; // receiver dropped (esc esc): stop reading
         }
+    }
+    if !saw_done {
+        // the stream ended without [DONE]: the server dropped the answer
+        let _ = tx.send(Ev::Err("connection closed before the answer ended".into()));
+        return;
     }
     if !acc.is_empty() {
         let _ = tx.send(match acc.finish() {
@@ -130,5 +142,43 @@ data: [DONE]\n";
         let ev = run("data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\ndata: [DONE]\n");
         assert_eq!(ev.len(), 2);
         assert!(matches!(ev[1], Ev::Done));
+    }
+
+    /// Start the fake server with one scripted answer; returns its chat URL.
+    fn fake_answer(tag: &str, entry: &str) -> String {
+        let dir = crate::paths::use_test_root(tag);
+        let script = dir.join("script.json");
+        std::fs::write(&script, format!("[{entry}]")).unwrap();
+        let port = crate::tools::fake::serve(script);
+        format!("http://127.0.0.1:{port}/v1/chat/completions")
+    }
+
+    #[test]
+    fn connection_dropped_mid_answer_is_an_error_not_done() {
+        let url = fake_answer(
+            "stream-drop",
+            r#"{"content": "the answer was cut", "close_early": true}"#,
+        );
+        let ev: Vec<Ev> = spawn_with_timeout(url, "{}".into(), Duration::from_secs(5))
+            .iter()
+            .collect();
+        assert!(matches!(ev.last(), Some(Ev::Err(_))), "last event should be Err");
+        assert!(!ev.iter().any(|e| matches!(e, Ev::Done)), "a cut answer must not report Done");
+    }
+
+    #[test]
+    fn silent_server_hits_the_per_read_timeout() {
+        // the answer starts, then the server goes quiet for 3 s; reads time out at 1 s
+        let url = fake_answer(
+            "stream-stall",
+            r#"{"content": "partial", "stall_ms": 3000}"#,
+        );
+        let t = std::time::Instant::now();
+        let ev: Vec<Ev> = spawn_with_timeout(url, "{}".into(), Duration::from_secs(1))
+            .iter()
+            .collect();
+        assert!(t.elapsed() < Duration::from_secs(3), "gave up after {:?}", t.elapsed());
+        assert!(matches!(ev.last(), Some(Ev::Err(_))), "a stalled read must be Err");
+        assert!(!ev.iter().any(|e| matches!(e, Ev::Done)));
     }
 }
