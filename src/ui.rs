@@ -55,6 +55,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         // the questions the keys go to are drawn last, above help
         draw_approval(f, area, app);
         draw_loop_ask(f, area, app);
+        draw_user_ask(f, area, app);
         draw_toast(f, area, app);
         return;
     }
@@ -75,9 +76,13 @@ pub fn draw(f: &mut Frame, app: &App) {
         Screen::Menu => draw_menu(f, chunks[2], app),
         Screen::Settings => draw_settings(f, chunks[2], app),
         Screen::Stats => draw_stats(f, chunks[2], app),
+        Screen::Skills => draw_skills(f, chunks[2], app),
         _ => {}
     }
     draw_help(f, chunks[3], app);
+    if app.screen == Screen::Skills {
+        draw_skills_popup(f, area, app);
+    }
     if app.help_open {
         draw_keys_modal(f, area, app);
     }
@@ -96,6 +101,7 @@ fn body_need(app: &App) -> u16 {
     match app.screen {
         Screen::Menu => (menu_rows(app, true) + 1) as u16,
         Screen::Settings => crate::app::SETTINGS_FIELDS as u16 + 3,
+        Screen::Skills => (app.skills.rows.len() as u16 + 6).clamp(16, 30),
         _ => 0,
     }
 }
@@ -122,11 +128,11 @@ fn art_fits(app: &App, width: u16) -> bool {
     (width as usize) >= 2 + word_w + 3 + art_w
 }
 
-/// Rows the menu takes: models (+ notes) and the four actions, with the
+/// Rows the menu takes: models (+ notes) and the five actions, with the
 /// spacing rows (`full`) or without them.
 fn menu_rows(app: &App, full: bool) -> usize {
     let models = app.models.len() + app.models.iter().filter(|m| m.note.is_some()).count();
-    models + 4 + if full { 4 } else { 1 }
+    models + 5 + if full { 4 } else { 1 }
 }
 
 /// Rows the menu logo block needs: logo + shadow, or the art if taller
@@ -434,6 +440,150 @@ fn cut_start(s: &str, n: usize) -> String {
     format!("…{}", chars[i..].iter().collect::<String>())
 }
 
+/// Width of the skills list when the detail panel sits beside it.
+const SKILLS_W: u16 = 72;
+
+const WARN: Color = Color::Rgb(200, 160, 60);
+
+/// The skills page: the list, with the selected skill beside or under it.
+fn draw_skills(f: &mut Frame, area: Rect, app: &App) {
+    let p = &app.skills;
+    // title, blank, rows, then the report of the last add / update / import
+    let want = p.rows.len().max(3) + 3 + p.report.len().min(6);
+    let list_h = (want as u16).min(area.height.saturating_sub(BELOW_MIN)).max(6);
+    match panel_layout(area, SKILLS_W, list_h) {
+        Panel::Beside(left, right) => {
+            draw_skills_list(f, left, app);
+            if let Some(d) = skill_detail(app, right.width as usize) {
+                draw_side(f, right, d);
+            }
+        }
+        Panel::Below(top, below) => {
+            draw_skills_list(f, top, app);
+            if let Some(d) = skill_detail(app, pad(below).width as usize) {
+                draw_below(f, below, d);
+            }
+        }
+        Panel::Off => draw_skills_list(f, area, app),
+    }
+}
+
+fn draw_skills_list(f: &mut Frame, area: Rect, app: &App) {
+    let area = pad(area);
+    let (w, h) = (area.width as usize, area.height as usize);
+    let p = &app.skills;
+    let dim = Style::default().fg(DIM);
+    let mut report: Vec<Line> = p.report.iter().flat_map(|l| wrap_words(l, w.saturating_sub(6).max(8))).map(|l| Line::from(Span::styled(format!("    {l}"), Style::default().fg(FG)))).collect();
+    let max_report = (h / 2).max(1);
+    if report.len() > max_report {
+        let more = report.len() - max_report + 1;
+        report.truncate(max_report - 1);
+        report.push(Line::from(Span::styled(format!("    … {more} more lines"), dim)));
+    }
+    let mut lines: Vec<Line> = vec![title("SKILLS"), Line::from("")];
+    if p.rows.is_empty() {
+        let text = format!("no skills yet · a adds a git repo · i imports from Claude Code / OpenCode · or put <name>/SKILL.md in {}", crate::app::tilde(&crate::skills::dir()));
+        lines.extend(wrap_words(&text, w.saturating_sub(6).max(8)).into_iter().map(|l| Line::from(Span::styled(format!("    {l}"), dim))));
+    }
+    // short window: scroll so the selected row stays visible
+    let report_h = if report.is_empty() { 0 } else { report.len() + 1 };
+    let room = h.saturating_sub(2 + report_h).max(1);
+    let first = (p.idx + 1).saturating_sub(room);
+    let nw = p.rows.iter().map(|e| e.name.chars().count()).max().unwrap_or(0).clamp(10, 20);
+    for (i, e) in p.rows.iter().enumerate().skip(first).take(room) {
+        let sel = i == p.idx;
+        let name: String = if e.name.chars().count() > nw { format!("{}…", e.name.chars().take(nw - 1).collect::<String>()) } else { e.name.clone() };
+        let auto = app.cfg.skills_auto.contains(&e.folder);
+        let words = if e.broken { Span::styled(format!("{:>11}", "broken"), Style::default().fg(WARN)) } else { Span::styled(format!("{:>5} words", e.words), dim) };
+        let row = Line::from(vec![
+            marker(sel),
+            Span::styled(format!("{name:<nw$}"), row_style(sel)),
+            Span::styled(" · ", dim),
+            words,
+            Span::styled(" · ", dim),
+            Span::styled(if auto { "auto ✓" } else { "auto ·" }, Style::default().fg(if auto { th().accent } else { DIM })),
+            Span::styled(format!(" · {}", e.source()), dim),
+        ]);
+        lines.push(fit_line(row, w));
+    }
+    if !report.is_empty() {
+        lines.push(Line::from(""));
+        lines.extend(report);
+    }
+    f.render_widget(Paragraph::new(lines), area);
+}
+
+/// What the panel says about the selected skill.
+fn skill_detail(app: &App, width: usize) -> Option<Vec<Line<'static>>> {
+    let e = app.skills.rows.get(app.skills.idx)?;
+    let wrap = width.saturating_sub(6).max(8);
+    let text = |t: String, c: Color| Line::from(Span::styled(format!("   {t}"), Style::default().fg(c)));
+    let mut l = vec![side_title(e.name.clone()), text(e.source(), DIM), Line::from("")];
+    if e.broken {
+        l.push(text("broken: no readable SKILL.md".into(), WARN));
+        l.push(text("d removes it".into(), DIM));
+    } else {
+        let auto = app.cfg.skills_auto.contains(&e.folder);
+        l.push(kv("auto", if auto { "the model may load it".into() } else { "only when you pick it".into() }));
+        l.push(Line::from(""));
+        l.extend(wrap_words(&e.desc, wrap).into_iter().take(6).map(|t| text(t, FG)));
+        l.push(Line::from(""));
+        l.extend(e.preview.iter().map(|t| text(t.replace('\t', "  "), DIM)));
+    }
+    l.push(Line::from(""));
+    l.extend(keys_lines(&[("space", "auto"), ("⏎", "use"), ("d", "delete")], width.saturating_sub(2)));
+    Some(l)
+}
+
+/// The git URL line (`a`) or the delete question (`d`).
+fn draw_skills_popup(f: &mut Frame, area: Rect, app: &App) {
+    let p = &app.skills;
+    let (title, lines) = if let Some(url) = &p.url {
+        let lines = vec![
+            Line::from(""),
+            Line::from(Span::styled("   Git URL of a skill repo:", Style::default().fg(FG))),
+            Line::from(""),
+            Line::from(vec![
+                Span::styled(" ▌ ", Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
+                Span::styled(tail_fit(url, 50), Style::default().fg(WHITE).add_modifier(Modifier::BOLD)),
+                Span::styled("▌", Style::default().fg(th().dim)),
+            ]),
+            Line::from(""),
+            Line::from(Span::styled("   https or ssh · ⏎ add · esc close", Style::default().fg(DIM))),
+        ];
+        (" ADD SKILLS ", lines)
+    } else if let Some(e) = p.rows.get(p.idx).filter(|_| p.confirm) {
+        let key = |k: &str, what: &str| {
+            Line::from(vec![
+                Span::styled(format!("   {k:<6}"), Style::default().fg(WHITE).add_modifier(Modifier::BOLD)),
+                Span::styled(what.to_string(), Style::default().fg(FG)),
+            ])
+        };
+        let what = if e.link.is_some() { "removes the link only; the files stay" } else { "moves the folder to skills-trash" };
+        let lines = vec![
+            Line::from(""),
+            Line::from(Span::styled(format!("   {}", e.name), Style::default().fg(WHITE).add_modifier(Modifier::BOLD))),
+            Line::from(Span::styled(format!("   {what}"), Style::default().fg(DIM))),
+            Line::from(""),
+            key("y ⏎", "delete"),
+            key("esc", "keep"),
+            Line::from(""),
+        ];
+        (" DELETE SKILL? ", lines)
+    } else {
+        return;
+    };
+    blur(f, area);
+    let rect = centered_rect(62, lines.len() as u16 + 2, area);
+    f.render_widget(Clear, rect);
+    let block = Block::default()
+        .title(Span::styled(title, Style::default().fg(th().accent).add_modifier(Modifier::BOLD)))
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(th().dim))
+        .style(Style::default().bg(th().panel));
+    f.render_widget(Paragraph::new(lines).block(block), rect);
+}
+
 /// "key   value" row of a detail panel.
 fn kv(k: &str, v: String) -> Line<'static> {
     Line::from(vec![Span::styled(format!("   {k:<10}"), Style::default().fg(th().dim)), Span::styled(v, Style::default().fg(FG))])
@@ -536,6 +686,16 @@ fn menu_detail(app: &App, width: usize) -> Vec<Line<'static>> {
         l.push(Line::from(""));
         l.extend(keys_lines(&[("⏎", "manage"), ("p", "from anywhere")], kw));
     } else if i == n + 2 {
+        let all = crate::skills::list();
+        let auto = crate::skills::auto(&app.cfg.skills_auto).len();
+        l.push(side_title("Skills".into()));
+        l.push(Line::from(Span::styled("   instructions a model can follow", Style::default().fg(DIM))));
+        l.push(Line::from(""));
+        l.push(kv("installed", all.len().to_string()));
+        l.push(kv("auto", format!("{auto} the model may load")));
+        l.push(Line::from(""));
+        l.extend(keys_lines(&[("⏎", "open"), ("/skills", "from a chat")], kw));
+    } else if i == n + 3 {
         let month: u64 = app.menu_recent.iter().map(|e| e.total()).sum();
         let up = app.running.iter().filter(|r| **r).count();
         l.push(side_title("Stats".into()));
@@ -615,8 +775,8 @@ fn draw_menu_list(f: &mut Frame, area: Rect, app: &App, side: bool) {
         }
         models.push(block);
     }
-    let actions = ["settings", "profiles", "stats", "quit"];
-    let icons = ["✦", "◈", "▣", "⏻"];
+    let actions = ["settings", "profiles", "skills", "stats", "quit"];
+    let icons = ["✦", "◈", "✧", "▣", "⏻"];
     let base = app.models.len();
     let action_lines: Vec<Line> = actions
         .iter()
@@ -1384,6 +1544,8 @@ fn draw_help(f: &mut Frame, area: Rect, app: &App) {
         Screen::Settings => "  ↑↓ field   ◂▸ change   esc back   q quit",
         Screen::Stats if app.stats_tab == 1 => "  tab system   ←→ day   ↑↓ week   [ ] month   m model   home today   esc back",
         Screen::Stats => "  tab usage   r refresh   esc back   q quit",
+        Screen::Skills if area.width >= 90 => "  ↑↓ move   space auto   ⏎ use   a add   u update   i import   d delete   esc back",
+        Screen::Skills => "  ␣ auto  ⏎ use  a add  u upd  i imp  d del  esc",
         _ => "",
     };
     // narrow terminal: drop the verbose labels so the whole line fits
@@ -1488,7 +1650,6 @@ fn draw_picker(f: &mut Frame, area: Rect, app: &App) {
         PickKind::Effort => " REASONING ",
         PickKind::Profile => " PROFILE ",
         PickKind::Export => " EXPORT ",
-        PickKind::Skill => " SKILLS ",
         PickKind::Mode => " MODE ",
     };
     match p.kind {
@@ -1590,28 +1751,6 @@ fn draw_picker(f: &mut Frame, area: Rect, app: &App) {
             ]));
             lines.push(Line::from(""));
             lines.push(Line::from(Span::styled("   ↑↓ pick · ⏎ switch · esc close", Style::default().fg(DIM))));
-        }
-        PickKind::Skill => {
-            // scrolling window: about 12 rows around the selection
-            let n = app.skill_list.len() + 1;
-            let rows = 12usize.min(area.height.saturating_sub(8) as usize).max(3);
-            let first = p.idx.saturating_sub(rows / 2).min(n.saturating_sub(rows));
-            for i in first..(first + rows).min(n) {
-                let on = i == p.idx;
-                let (name, desc, cur) = match i.checked_sub(1).and_then(|j| app.skill_list.get(j)) {
-                    Some(s) => (s.name.clone(), s.desc.clone(), app.active_skill.as_ref().is_some_and(|a| a.name == s.name)),
-                    None => ("none".to_string(), "no skill (normal chat)".to_string(), app.active_skill.is_none()),
-                };
-                let d: String = desc.chars().take(32).collect();
-                lines.push(Line::from(vec![
-                    Span::styled(sel_row(on), Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
-                    Span::styled(if cur { "✦ " } else { "  " }, Style::default().fg(th().accent)),
-                    Span::styled(format!("{:<22}", name.chars().take(21).collect::<String>()), row_style(on)),
-                    Span::styled(d, Style::default().fg(DIM)),
-                ]));
-            }
-            lines.push(Line::from(""));
-            lines.push(Line::from(Span::styled(format!("   {} skills · ↑↓ pick · ⏎ use · esc close", n - 1), Style::default().fg(DIM))));
         }
         PickKind::Mode => {
             let rows = [
@@ -1751,25 +1890,41 @@ fn popup_width(area: Rect) -> (u16, usize) {
     (w, (w as usize).saturating_sub(6).max(8))
 }
 
-/// A choice popup over the chat (approval, LOOP?): an optional head line, a
+/// A choice popup over the chat (approval, LOOP?, ask_user): an optional head line, a
 /// scrollable body, the option rows, the note line when open, and a key hint.
 pub(crate) struct ChoicePopup<'a> {
     pub title: String,
     /// one line above the body (approval: why it asks)
     pub head: Option<Line<'static>>,
     pub body: Vec<Line<'static>>,
-    pub options: Vec<(char, &'static str)>,
+    /// a long label wraps onto up to `OPTION_ROWS` rows
+    pub options: Vec<(char, String)>,
     /// the note line, when it is open
     pub note: Option<&'a str>,
-    /// what esc does here: "no" or "stop"
+    /// what esc does here: "no", "stop" or "skip"
     pub esc: &'static str,
 }
 
+/// Most rows one option of a choice popup takes.
+const OPTION_ROWS: usize = 3;
+
 /// Draw a choice popup. Its selection and scroll live in `ui` (`ApprovalUi`).
 pub(crate) fn draw_choice_popup(f: &mut Frame, area: Rect, ui: &crate::convo::ApprovalUi, p: ChoicePopup) {
-    let (w, _) = popup_width(area);
+    let (w, inner) = popup_width(area);
+    let labels: Vec<Vec<String>> = p
+        .options
+        .iter()
+        .map(|(_, label)| {
+            let mut rows = wrap(label, inner.saturating_sub(2).max(1));
+            if rows.len() > OPTION_ROWS {
+                rows.truncate(OPTION_ROWS);
+                rows[OPTION_ROWS - 1].push('…');
+            }
+            rows
+        })
+        .collect();
     // fixed rows: top, head + blank, options, note, hint, blank, borders
-    let fixed = p.head.is_some() as usize + p.options.len() + p.note.is_some() as usize + 6;
+    let fixed = p.head.is_some() as usize + labels.iter().map(Vec::len).sum::<usize>() + p.note.is_some() as usize + 6;
     let max_body = (area.height as usize * 6 / 10).max(3).min((area.height as usize).saturating_sub(fixed).max(1));
     let body_h = p.body.len().min(max_body);
     let max = p.body.len().saturating_sub(body_h);
@@ -1783,13 +1938,15 @@ pub(crate) fn draw_choice_popup(f: &mut Frame, area: Rect, ui: &crate::convo::Ap
     }
     lines.extend(p.body.into_iter().skip(top).take(body_h));
     lines.push(Line::from(""));
-    for (i, (key, label)) in p.options.iter().enumerate() {
+    for (i, ((key, _), rows)) in p.options.iter().zip(labels).enumerate() {
         let on = i == ui.sel;
-        lines.push(Line::from(vec![
-            Span::styled(if on { " ▌ " } else { "   " }, Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
-            Span::styled(format!("{key}  "), Style::default().fg(WHITE).add_modifier(Modifier::BOLD)),
-            Span::styled(*label, row_style(on)),
-        ]));
+        for (n, row) in rows.into_iter().enumerate() {
+            lines.push(Line::from(vec![
+                Span::styled(if on && n == 0 { " ▌ " } else { "   " }, Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
+                Span::styled(if n == 0 { format!("{key}  ") } else { "   ".into() }, Style::default().fg(WHITE).add_modifier(Modifier::BOLD)),
+                Span::styled(row, row_style(on)),
+            ]));
+        }
     }
     let hint = if let Some(text) = p.note {
         lines.push(Line::from(vec![
@@ -1841,10 +1998,40 @@ fn draw_loop_ask(f: &mut Frame, area: Rect, app: &App) {
             title: " LOOP? ".into(),
             head: Some(Line::from(Span::styled(" the model repeated the same commands 3 times:", Style::default().fg(orange)))),
             body,
-            options: LOOP_OPTIONS.to_vec(),
+            options: LOOP_OPTIONS.iter().map(|(k, l)| (*k, l.to_string())).collect(),
             note: app.approval_ui.tell.as_deref(),
             esc: "stop",
         },
+    );
+}
+
+/// The model's `ask_user` question over the chat: its options, then "other…"
+/// (number keys, ↑↓ + ⏎; with `multi` the ticked ones are marked).
+fn draw_user_ask(f: &mut Frame, area: Rect, app: &App) {
+    let Some(q) = &app.convo.user_ask else { return };
+    blur(f, area);
+    let (_, inner) = popup_width(area);
+    let body = wrap(&secrets::shown(&q.question), inner)
+        .into_iter()
+        .map(|l| Line::from(Span::styled(format!(" {l}"), Style::default().fg(WHITE))))
+        .collect();
+    let mut options: Vec<(char, String)> = Vec::new();
+    for (i, (o, on)) in q.options.iter().zip(&q.ticked).enumerate() {
+        let mark = match (q.multi, on) {
+            (false, _) => "",
+            (true, true) => "[x] ",
+            (true, false) => "[ ] ",
+        };
+        let text = secrets::shown(o).split_whitespace().collect::<Vec<_>>().join(" ");
+        options.push((char::from(b'1' + i as u8), format!("{mark}{text}")));
+    }
+    options.push((char::from(b'1' + q.options.len() as u8), "other…".into()));
+    let head = q.multi.then(|| Line::from(Span::styled(" choose one or more: number or space ticks, ⏎ sends", Style::default().fg(DIM))));
+    draw_choice_popup(
+        f,
+        area,
+        &app.approval_ui,
+        ChoicePopup { title: " QUESTION ".into(), head, body, options, note: app.approval_ui.tell.as_deref(), esc: "skip" },
     );
 }
 
@@ -1906,7 +2093,7 @@ fn draw_approval(f: &mut Frame, area: Rect, app: &App) {
     });
     let options = shown_options(ap.always)
         .into_iter()
-        .map(|k| (k, OPTIONS.iter().find(|(c, _)| *c == k).map_or("", |(_, l)| *l)))
+        .map(|k| (k, OPTIONS.iter().find(|(c, _)| *c == k).map_or("", |(_, l)| *l).to_string()))
         .collect();
     draw_choice_popup(
         f,
@@ -2192,7 +2379,11 @@ fn plain_of(l: &Line) -> String {
 /// streams, or one of its tool calls runs or waits for approval).
 fn message_key(app: &App, msg: &crate::app::Msg, live: bool, w: usize, theme: u64, call_ids: &std::collections::HashSet<&str>, results: &std::collections::HashMap<&str, &crate::app::Msg>) -> Option<u64> {
     use std::hash::{Hash, Hasher};
-    let moving = |id: &str| app.convo.running.as_ref().is_some_and(|r| r.call.id == id) || app.convo.approval.as_ref().is_some_and(|a| a.call.id == id);
+    let moving = |id: &str| {
+        app.convo.running.as_ref().is_some_and(|r| r.call.id == id)
+            || app.convo.approval.as_ref().is_some_and(|a| a.call.id == id)
+            || app.convo.user_ask.as_ref().is_some_and(|q| q.call.id == id)
+    };
     if live || msg.calls.iter().any(|c| moving(&c.id)) {
         return None;
     }
@@ -2857,6 +3048,8 @@ pub(crate) fn tool_arg(call: &crate::tools::ToolCall) -> String {
         "read" | "write" | "edit" | "ls" => s("path"),
         "glob" | "grep" => s("pattern"),
         "web_fetch" => s("url"),
+        "skill" => s("name"),
+        "ask_user" => s("question"),
         _ => a.to_string(),
     };
     raw.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -2880,7 +3073,9 @@ fn tool_lines(app: &App, call: &crate::tools::ToolCall, result: Option<&crate::a
     if app.convo.running.as_ref().is_some_and(|r| r.call.id == call.id) {
         let spin = ["◐", "◓", "◑", "◒"][(app.anim_epoch.elapsed().as_millis() / 150 % 4) as usize];
         head.push(Span::styled(format!("  {spin} running…"), Style::default().fg(th().accent)));
-    } else if app.convo.approval.as_ref().is_some_and(|a| a.call.id == call.id) {
+    } else if app.convo.approval.as_ref().is_some_and(|a| a.call.id == call.id)
+        || app.convo.user_ask.as_ref().is_some_and(|q| q.call.id == call.id)
+    {
         head.push(Span::styled("  · waiting for you", Style::default().fg(th().accent)));
     }
     out.push(fit_line(Line::from(head), w));
@@ -3632,5 +3827,30 @@ mod tool_view_tests {
         }
         let cached = t1.elapsed() / N;
         eprintln!("chat frame, 500 msgs: uncached {uncached:?}/frame, cached {cached:?}/frame");
+    }
+
+    #[test]
+    fn ask_user_popup_shows_question_options_and_other() {
+        let mut a = app();
+        a.convo.user_ask = Some(crate::convo::UserAsk {
+            call: ToolCall { id: "u1".into(), name: "ask_user".into(), args: json!({}) },
+            question: "Which colour should it be?".into(),
+            options: vec!["red".into(), format!("blue {} END", "very ".repeat(25))],
+            multi: false,
+            ticked: vec![false, false],
+        });
+        let s = screen(&a);
+        assert!(s.contains("QUESTION") && s.contains("Which colour should it be?"), "{s}");
+        assert!(s.contains("1  red") && s.contains("2  blue") && s.contains("3  other…"), "{s}");
+        assert!(s.contains("END"), "a long option wraps, it is not clipped: {s}");
+        assert!(s.contains("esc skip"), "{s}");
+        a.help_open = true;
+        assert!(title_is_bold(&a, "QUESTION"), "drawn above the help screen");
+        a.help_open = false;
+        let q = a.convo.user_ask.as_mut().unwrap();
+        q.multi = true;
+        q.ticked = vec![true, false];
+        let s = screen(&a);
+        assert!(s.contains("[x] red") && s.contains("[ ] blue"), "{s}");
     }
 }

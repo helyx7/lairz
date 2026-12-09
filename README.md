@@ -9,7 +9,7 @@
 </pre>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-1.22.0.0-ee2c2c">
+  <img alt="version" src="https://img.shields.io/badge/version-1.23.0.0-ee2c2c">
   <img alt="rust" src="https://img.shields.io/badge/rust-%E2%89%A51.88-ee2c2c?logo=rust&logoColor=white">
   <img alt="tui" src="https://img.shields.io/badge/TUI-ratatui-8c1818">
   <img alt="platform" src="https://img.shields.io/badge/linux-CachyOS%20%C2%B7%20Arch%20%C2%B7%20Fedora%20%C2%B7%20Debian%20%C2%B7%20NixOS-111111?logo=linux&logoColor=white">
@@ -46,7 +46,7 @@ What a fresh install looks like (default LAIRZ profile, Blood theme, skull; the 
   ████  █  █  ███  █  █  ████     ████▄▄▄▄████
   ▀▀▀▀  ▀  ▀  ▀▀▀  ▀  ▀  ▀▀▀▀     ████████████
                                    ▀▀ ▀▀ ▀▀ ▀▀
-  LAIRZ  ·  local AI model manager  ·  v1.22.0.0
+  LAIRZ  ·  local AI model manager  ·  v1.23.0.0
 
    ▌ 1 ○ Example 8B (edit me)        missing   :8080 llama.cpp
 
@@ -345,7 +345,7 @@ Each model shows `●` when its server is up (`○` down) and its size. On a wid
 - **Scroll** — mouse wheel, `PgUp`/`PgDn`, `Shift-↑↓`; `End` jumps back to the bottom.
 - **Loading** — opening a model whose server is off starts it and shows a bar on the input line (`◐ loading … 62 %  9 s`, `retry` if it had to restart). Type and press ⏎ meanwhile: the message goes out by itself when the model is ready.
 - **Speed & context** — after each answer the line under the input shows how fast it was (`12.3 t/s`) and how full the model's context is (`ctx 3.2k/16k`, highlighted past 80 %). On a narrow screen the least important parts drop out instead of overlapping the hints. **Stats → usage** shows each model's average t/s and the largest context used this month.
-- **Skills** — `/skills` picks a skill for this chat (folders with a `SKILL.md`, the Claude Code / OpenCode format, in `~/.config/lairz/skills/`); its instructions go to the model and `✦ name` shows under the input. `/skills import` copies yours from `~/.claude/skills` and `~/.config/opencode/skills`; `/skills off` stops.
+- **Skills** — ready-made instructions the model can follow. See [Skills](#skills).
 - **Memory** — off by default. Each profile has its own *memory* setting (settings → *memory*):
   - `off` — nothing is sent to the model or saved from its answers; its `<remember>` / `<forget>` tags are hidden and ignored.
   - `ask` — when the model wants to save a fact, a **REMEMBER?** popup asks first: `y` or `⏎` saves, `esc` / `n` skips.
@@ -367,7 +367,7 @@ Each model shows `●` when its server is up (`○` down) and its size. On a wid
 | `/retry` | ask the last question again |
 | `/undo` | remove the last question + answer |
 | `/export [file]` | save the chat as Markdown (no arg: popup with a default path) |
-| `/skills [name\|off\|import]` | use a skill in this chat (no arg: picker) |
+| `/skills [name\|off\|import]` | use a skill in this chat (no arg: the Skills page) |
 | `/mcp [restart <name>]` | MCP servers: status; restart one |
 | `/remember [global] <fact>` | save a fact (profile memory, or global) |
 | `/memory` (`/mem`) | show what is remembered |
@@ -380,9 +380,31 @@ Each model shows `●` when its server is up (`○` down) and its size. On a wid
 | `/keys` | all keys |
 | `/exit` (`/quit`) | back to the menu |
 
+### Skills
+
+A skill is a folder with a `SKILL.md` (the Claude Code / OpenCode format) in `~/.config/lairz/skills/`. LairZ ships with none. Open the **Skills** page from the menu or with `/skills`:
+
+| key | action |
+|-----|--------|
+| `↑` `↓` | move |
+| `space` | mark / unmark **auto** |
+| `⏎` | use it in the current chat |
+| `a` | add from a git URL (https or ssh) |
+| `u` | update the git skills |
+| `i` | import from `~/.claude/skills` and `~/.config/opencode/skills` |
+| `d` | delete (asks first; a folder goes to `~/.local/share/lairz/skills-trash/`, a link is only unlinked) |
+| `esc` | back |
+
+A skill is used in one of two ways:
+
+- **You pick it** — `⏎` on the page or `/skills <name>`. It applies to the whole chat and `✦ name` shows under the input; `/skills off` stops.
+- **It is marked auto** — the model sees its name and description, and loads it with the `skill` tool when a task needs it. Mark only skills you trust.
+
+The model can also ask you a multiple-choice question (`ask_user`). Press the option's number, or `↑↓` and `⏎`; the last option, *other…*, lets you type your own answer. When several answers are allowed, the numbers or `space` tick them and `⏎` sends. `esc` skips the question.
+
 ### Tools & permission modes
 
-The model can call tools in the chat: `shell`, `read`, `write`, `edit`, `ls`, `glob`, `grep`, `web_fetch` and `todo`. It runs them in a loop (call, read result, answer) until it has its answer. Each call shows as a `⚙ tool  arg` line; `Ctrl-O` expands the output.
+The model can call tools in the chat: `shell`, `read`, `write`, `edit`, `ls`, `glob`, `grep`, `web_fetch`, `todo`, `ask_user` and `skill` (see [Skills](#skills); the last two never need permission). It runs them in a loop (call, read result, answer) until it has its answer. Each call shows as a `⚙ tool  arg` line; `Ctrl-O` expands the output.
 
 The **permission mode** decides what runs without asking:
 
@@ -524,6 +546,8 @@ History is kept forever, one file per month: `~/.local/share/lairz/usage/YYYY-MM
 | `~/.config/lairz/profiles/<name>/models.toml` | a profile's models |
 | `~/.local/share/lairz/usage/` | token history |
 | `~/.config/lairz/skills/<name>/SKILL.md` | your skills (`/skills`) |
+| `~/.local/share/lairz/skill-repos/` | git skill repos added from the Skills page |
+| `~/.local/share/lairz/skills-trash/` | deleted skills |
 | `~/.config/lairz/memory.md` | global memory (one `- fact` per line) |
 | `~/.config/lairz/profiles/<name>/memory.md` | that profile's memory |
 | `~/.local/share/lairz/exports/` | `/export` files |

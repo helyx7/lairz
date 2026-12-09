@@ -19,6 +19,7 @@
           cargoLock.lockFile = ./Cargo.lock;
           # runtime tools lairz shells out to (pgrep, systemctl --user, git for update check)
           nativeBuildInputs = [ pkgs.makeWrapper ];
+          nativeCheckInputs = [ pkgs.git ]; # skill-repo tests
           postInstall = ''
             wrapProgram $out/bin/lairz --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.procps pkgs.git ]}
           '';
