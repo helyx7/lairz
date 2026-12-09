@@ -31,6 +31,7 @@ pub fn draw(f: &mut Frame, app: &App) {
             }
             draw_mem_modal(f, area, app);
             draw_forget_modal(f, area, app);
+            draw_remember_modal(f, area, app);
             draw_toast(f, area, app);
             return;
         }
@@ -51,6 +52,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         }
         draw_mem_modal(f, area, app);
         draw_forget_modal(f, area, app);
+        draw_remember_modal(f, area, app);
         draw_toast(f, area, app);
         return;
     }
@@ -82,6 +84,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     }
     draw_mem_modal(f, area, app);
     draw_forget_modal(f, area, app);
+    draw_remember_modal(f, area, app);
     draw_toast(f, area, app);
 }
 
@@ -710,6 +713,7 @@ fn setting_rows(app: &App) -> Vec<(&'static str, String, String)> {
         ("think preview", c.think_preview.clone(), "mini · medium · off".into()),
         ("art size", c.art_size.clone(), "compact · large".into()),
         ("pc info", if c.pc_info { "on".into() } else { "off".into() }, "PC specs sent to the models".into()),
+        ("memory", c.memory.clone(), "off · ask · auto".into()),
     ]
 }
 
@@ -809,7 +813,8 @@ fn setting_help(i: usize) -> (&'static str, &'static str) {
         8 => ("Look for a newer LairZ version in your source checkout when LairZ starts (quietly, in the background).", "next start"),
         9 => ("How much of the model's live thinking shows while it reasons: 2 lines, 5 lines, or none.", "now"),
         10 => ("Art next to the logo: compact (close to the logo's height) or large (the full piece).", "now"),
-        _ => ("Tell the models about this PC (OS, CPU, GPU and VRAM, RAM, desktop, shell, package managers) so advice and commands fit it. Read-only facts; no user name, host name or paths.", "next message"),
+        11 => ("Tell the models about this PC (OS, CPU, GPU and VRAM, RAM, desktop, shell, package managers) so advice and commands fit it. Read-only facts; no user name, host name or paths.", "next message"),
+        _ => ("Facts about you that the model remembers between chats, for this profile. off: nothing is sent or saved (the model's tags are dropped; /remember, /memory, /forget still work). ask: each new fact waits in a REMEMBER? popup for your yes. auto: saved at once.", "next message"),
     }
 }
 
@@ -1687,7 +1692,24 @@ fn draw_update_modal(f: &mut Frame, area: Rect, app: &App) {
 
 /// "Forget these memories?" popup (asked by the model or /forget).
 fn draw_forget_modal(f: &mut Frame, area: Rect, app: &App) {
+    if !app.forget_on_top() {
+        return;
+    }
     let Some(hits) = &app.forget_ask else { return };
+    fact_modal(f, area, " FORGET? ", hits, [("y ⏎", "forget"), ("esc", "keep")]);
+}
+
+/// "Remember these facts?" popup (memory = ask).
+fn draw_remember_modal(f: &mut Frame, area: Rect, app: &App) {
+    if !app.remember_on_top() {
+        return;
+    }
+    let Some(facts) = &app.remember_ask else { return };
+    fact_modal(f, area, " REMEMBER? ", facts, [("y ⏎", "save"), ("esc", "skip")]);
+}
+
+/// A list of memory facts with the file each goes to, and two answers.
+fn fact_modal(f: &mut Frame, area: Rect, title: &str, hits: &[(std::path::PathBuf, String)], keys: [(&str, &str); 2]) {
     blur(f, area);
     let max = area.width.saturating_sub(16).max(30) as usize;
     let mut lines = vec![Line::from("")];
@@ -1703,7 +1725,7 @@ fn draw_forget_modal(f: &mut Frame, area: Rect, app: &App) {
         lines.push(Line::from(Span::styled(format!("   … and {} more", hits.len() - 8), Style::default().fg(DIM))));
     }
     lines.push(Line::from(""));
-    for (k, what) in [("y ⏎", "forget"), ("esc", "keep")] {
+    for (k, what) in keys {
         lines.push(Line::from(vec![
             Span::styled(format!("   {:<6}", k), Style::default().fg(WHITE).add_modifier(Modifier::BOLD)),
             Span::styled(what, Style::default().fg(FG)),
@@ -1714,7 +1736,7 @@ fn draw_forget_modal(f: &mut Frame, area: Rect, app: &App) {
     let rect = centered_rect(w, lines.len() as u16 + 2, area);
     f.render_widget(Clear, rect);
     let block = Block::default()
-        .title(Span::styled(" FORGET? ", Style::default().fg(th().accent).add_modifier(Modifier::BOLD)))
+        .title(Span::styled(title.to_string(), Style::default().fg(th().accent).add_modifier(Modifier::BOLD)))
         .borders(Borders::ALL)
         .border_style(Style::default().fg(th().dim))
         .style(Style::default().bg(th().panel));
@@ -2045,7 +2067,129 @@ pub(crate) fn welcome_lines(look: &crate::app::Look, label: &str) -> Vec<Line<'s
     lines
 }
 
+/// One transcript message as drawn: its lines (trailing blank line included)
+/// and their plain text. `key` is the hash of everything the lines depend on.
+#[derive(Default)]
+pub struct ChatBlock {
+    key: u64,
+    lines: Vec<Line<'static>>,
+    plain: Vec<String>,
+}
+
+/// Drawn transcript messages, kept between frames. A message is redrawn only
+/// when its key changes (its text, the width, the thinking view, the theme or
+/// its tool result). Streaming and running messages are never kept: their
+/// spinners move every frame.
+#[derive(Default)]
+pub struct ChatCache {
+    entries: Vec<Option<std::rc::Rc<ChatBlock>>>,
+    /// messages reused from the cache / drawn again
+    pub hits: usize,
+    pub misses: usize,
+}
+
+fn plain_of(l: &Line) -> String {
+    l.spans.iter().map(|sp| sp.content.as_ref()).collect()
+}
+
+/// Cache key of a message (a 64-bit hash: a collision would show another
+/// message's lines, which is negligible), or None when it must be drawn every frame (it
+/// streams, or one of its tool calls runs or waits for approval).
+fn message_key(app: &App, msg: &crate::app::Msg, live: bool, w: usize, theme: u64, call_ids: &std::collections::HashSet<&str>, results: &std::collections::HashMap<&str, &crate::app::Msg>) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let moving = |id: &str| app.convo.running.as_ref().is_some_and(|r| r.call.id == id) || app.convo.approval.as_ref().is_some_and(|a| a.call.id == id);
+    if live || msg.calls.iter().any(|c| moving(&c.id)) {
+        return None;
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    std::mem::discriminant(&msg.role).hash(&mut h);
+    msg.text.hash(&mut h);
+    msg.plan.hash(&mut h);
+    msg.thinking.hash(&mut h);
+    msg.think_ms.hash(&mut h);
+    msg.tool_id.hash(&mut h);
+    msg.tool_name.hash(&mut h);
+    msg.tool_ok.hash(&mut h);
+    msg.tool_id.as_deref().is_some_and(|id| call_ids.contains(id)).hash(&mut h);
+    for c in &msg.calls {
+        c.id.hash(&mut h);
+        c.name.hash(&mut h);
+        c.args.to_string().hash(&mut h);
+        results.get(c.id.as_str()).map(|r| (&r.text, r.tool_ok)).hash(&mut h);
+    }
+    w.hash(&mut h);
+    app.show_thinking.hash(&mut h);
+    theme.hash(&mut h);
+    Some(h.finish())
+}
+
+/// The lines of one transcript message at width `w`, trailing blank line
+/// included. Empty when the message is not drawn at all.
+fn message_lines(app: &App, msg: &crate::app::Msg, live: bool, w: usize, call_ids: &std::collections::HashSet<&str>, results: &std::collections::HashMap<&str, &crate::app::Msg>) -> Vec<Line<'static>> {
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    if msg.text.is_empty() && msg.thinking.is_empty() && msg.calls.is_empty() && !live {
+        return lines;
+    }
+    match msg.role {
+        // a note about a broken tool call: dim, not a user line
+        Role::User if msg.tool_name == "error" => {
+            lines.push(Line::from(Span::styled(
+                format!("⚠ {}", secrets::shown(&msg.text)),
+                Style::default().fg(th().dim),
+            )));
+        }
+        Role::User => {
+            for (i, l) in wrap(&secrets::shown(&msg.text), w.saturating_sub(2)).into_iter().enumerate() {
+                // plan-mode prompts get a pause mark instead of the arrow
+                let prefix = match (i, msg.plan) {
+                    (0, true) => "⏸ ",
+                    (0, false) => "❯ ",
+                    _ => "  ",
+                };
+                lines.push(Line::from(vec![
+                    Span::styled(prefix, Style::default().fg(th().accent)),
+                    Span::styled(l, Style::default().fg(WHITE).add_modifier(Modifier::BOLD)),
+                ]));
+            }
+        }
+        Role::Assistant => {
+            lines.extend(assistant_lines(app, msg, live, w));
+            for call in &msg.calls {
+                lines.extend(tool_lines(app, call, results.get(call.id.as_str()).copied(), w));
+            }
+        }
+        Role::System => {
+            for l in wrap(&secrets::shown(&msg.text), w) {
+                lines.push(Line::from(Span::styled(
+                    format!("· {l}"),
+                    Style::default().fg(th().dim),
+                )));
+            }
+        }
+        // a result is drawn under its call (tool_lines); only a result
+        // without a call is shown alone
+        Role::Tool => {
+            if msg.tool_id.as_deref().is_some_and(|id| call_ids.contains(id)) {
+                return lines;
+            }
+            let mark = if msg.tool_ok { "⚙" } else { "✗" };
+            lines.push(Line::from(Span::styled(
+                format!("{mark} {} {}", msg.tool_name, secrets::shown(&msg.text).lines().next().unwrap_or("")),
+                Style::default().fg(th().dim),
+            )));
+        }
+    }
+    lines.push(Line::from(""));
+    lines
+}
+
 fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
+    draw_chat_with(f, area, app, true);
+}
+
+/// The chat view. `cached` = false draws every message again (same look,
+/// no cache): the reference the cache is tested against.
+fn draw_chat_with(f: &mut Frame, area: Rect, app: &App, cached: bool) {
     let m = &app.models[app.chat_model];
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -2063,86 +2207,76 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
 
     // the logo + model name always open the transcript (like Claude Code's
     // header): it scrolls with the conversation and comes back after /clear
-    let mut lines: Vec<Line> = welcome_lines(&app.look, &m.label);
+    let mut head: Vec<Line> = welcome_lines(&app.look, &m.label);
     let n_msgs = app.msgs.len();
     // ids of every call made: their results are drawn under the call
     let call_ids: std::collections::HashSet<&str> = app.msgs.iter().flat_map(|m| m.calls.iter().map(|c| c.id.as_str())).collect();
+    // the first result of each call
+    let mut results: std::collections::HashMap<&str, &crate::app::Msg> = std::collections::HashMap::new();
+    for x in app.msgs.iter().filter(|x| x.role == Role::Tool) {
+        if let Some(id) = x.tool_id.as_deref() {
+            results.entry(id).or_insert(x);
+        }
+    }
+    let theme_key = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        format!("{:?}", th()).hash(&mut h);
+        h.finish()
+    };
+    let mut blocks: Vec<std::rc::Rc<ChatBlock>> = Vec::new();
     if app.msgs.iter().any(|x| !x.text.is_empty()) {
-        lines.push(Line::from(""));
+        head.push(Line::from(""));
+        let mut cache = app.chat_cache.borrow_mut();
         for (mi, msg) in app.msgs.iter().enumerate() {
             // the answer being streamed is shown even before its first token
             let live = app.streaming && mi + 1 == n_msgs && msg.role == Role::Assistant;
-            if msg.text.is_empty() && msg.thinking.is_empty() && msg.calls.is_empty() && !live {
-                continue;
-            }
-            match msg.role {
-                // a note about a broken tool call: dim, not a user line
-                Role::User if msg.tool_name == "error" => {
-                    lines.push(Line::from(Span::styled(
-                        format!("⚠ {}", secrets::shown(&msg.text)),
-                        Style::default().fg(th().dim),
-                    )));
-                }
-                Role::User => {
-                    for (i, l) in wrap(&secrets::shown(&msg.text), w.saturating_sub(2)).into_iter().enumerate() {
-                        // plan-mode prompts get a pause mark instead of the arrow
-                        let prefix = match (i, msg.plan) {
-                            (0, true) => "⏸ ",
-                            (0, false) => "❯ ",
-                            _ => "  ",
-                        };
-                        lines.push(Line::from(vec![
-                            Span::styled(prefix, Style::default().fg(th().accent)),
-                            Span::styled(l, Style::default().fg(WHITE).add_modifier(Modifier::BOLD)),
-                        ]));
+            let key = message_key(app, msg, live, w, theme_key, &call_ids, &results);
+            let block = match key {
+                Some(k) if cached => match cache.entries.get(mi).cloned().flatten() {
+                    Some(b) if b.key == k => {
+                        cache.hits += 1;
+                        b
                     }
-                }
-                Role::Assistant => {
-                    lines.extend(assistant_lines(app, msg, live, w));
-                    for call in &msg.calls {
-                        lines.extend(tool_lines(app, call, w));
+                    _ => {
+                        cache.misses += 1;
+                        let lines = message_lines(app, msg, live, w, &call_ids, &results);
+                        let b = std::rc::Rc::new(ChatBlock { key: k, plain: lines.iter().map(plain_of).collect(), lines });
+                        if cache.entries.len() <= mi {
+                            cache.entries.resize(mi + 1, None);
+                        }
+                        cache.entries[mi] = Some(b.clone());
+                        b
                     }
+                },
+                _ => {
+                    let lines = message_lines(app, msg, live, w, &call_ids, &results);
+                    std::rc::Rc::new(ChatBlock { key: 0, plain: lines.iter().map(plain_of).collect(), lines })
                 }
-                Role::System => {
-                    for l in wrap(&secrets::shown(&msg.text), w) {
-                        lines.push(Line::from(Span::styled(
-                            format!("· {l}"),
-                            Style::default().fg(th().dim),
-                        )));
-                    }
-                }
-                // a result is drawn under its call (tool_lines); only a result
-                // without a call is shown alone
-                Role::Tool => {
-                    if msg.tool_id.as_deref().is_some_and(|id| call_ids.contains(id)) {
-                        continue;
-                    }
-                    let mark = if msg.tool_ok { "⚙" } else { "✗" };
-                    lines.push(Line::from(Span::styled(
-                        format!("{mark} {} {}", msg.tool_name, secrets::shown(&msg.text).lines().next().unwrap_or("")),
-                        Style::default().fg(th().dim),
-                    )));
-                }
-            }
-            lines.push(Line::from(""));
+            };
+            blocks.push(block);
         }
+        // messages removed by /clear, delete or esc-esc: drop their entries
+        cache.entries.truncate(app.msgs.len());
     }
 
     // viewport: follow the bottom unless the user scrolled up (app.scroll_top)
-    let total = lines.len();
+    let total = head.len() + blocks.iter().map(|b| b.lines.len()).sum::<usize>();
     app.chat_view.set((total, h));
     let max_top = total.saturating_sub(h);
     let top = app.scroll_top.map_or(max_top, |t| t.min(max_top));
     // remember what is on screen so mouse selection can map cells → text
-    *app.chat_plain.borrow_mut() = lines
+    *app.chat_plain.borrow_mut() = head
         .iter()
-        .map(|l| l.spans.iter().map(|sp| sp.content.as_ref()).collect())
+        .map(plain_of)
+        .chain(blocks.iter().flat_map(|b| b.plain.iter().cloned()))
         .collect();
     app.chat_rect.set(pad(body));
     app.chat_top.set(top);
     let sel = app.sel.map(|s| s.ordered());
-    let visible: Vec<Line> = lines
-        .into_iter()
+    let visible: Vec<Line> = head
+        .iter()
+        .chain(blocks.iter().flat_map(|b| b.lines.iter()))
         .enumerate()
         .skip(top)
         .take(h)
@@ -2150,9 +2284,9 @@ fn draw_chat(f: &mut Frame, area: Rect, app: &App) {
             Some((a, b)) if i >= a.0 && i <= b.0 => {
                 let from = if i == a.0 { a.1 } else { 0 };
                 let to = if i == b.0 { b.1 + 1 } else { usize::MAX };
-                highlight(l, from, to)
+                highlight(l.clone(), from, to)
             }
-            _ => l,
+            _ => l.clone(),
         })
         .collect();
     f.render_widget(Paragraph::new(visible), pad(body));
@@ -2635,9 +2769,8 @@ pub(crate) fn tool_arg(call: &crate::tools::ToolCall) -> String {
 
 /// One tool call: `⚙ tool  arg` (spinner while it runs), then its result
 /// dim and collapsed to 3 lines; Ctrl-O shows all of it.
-fn tool_lines(app: &App, call: &crate::tools::ToolCall, w: usize) -> Vec<Line<'static>> {
+fn tool_lines(app: &App, call: &crate::tools::ToolCall, result: Option<&crate::app::Msg>, w: usize) -> Vec<Line<'static>> {
     let mut out: Vec<Line<'static>> = Vec::new();
-    let result = app.msgs.iter().find(|m| m.role == Role::Tool && m.tool_id.as_deref() == Some(call.id.as_str()));
     let mut head = vec![
         Span::styled("⚙ ", Style::default().fg(th().accent)),
         Span::styled(call.name.clone(), Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
@@ -2863,6 +2996,14 @@ mod tests {
 
 #[cfg(test)]
 mod tool_view_tests {
+    #[test]
+    fn memory_row_is_the_last_setting() {
+        let a = app();
+        let rows = super::setting_rows(&a);
+        assert_eq!(rows.len(), crate::app::SETTINGS_FIELDS);
+        assert_eq!(rows.last().map(|r| (r.0, r.1.as_str())), Some(("memory", "off")));
+    }
+
     use crate::app::{App, Msg, Role, Screen};
     use crate::config::Config;
     use crate::model::{Backend, Model};
@@ -2998,6 +3139,23 @@ mod tool_view_tests {
     }
 
     #[test]
+    fn memory_popups_wait_for_the_tool_approval() {
+        let mut a = asking(false);
+        let g = crate::memory::global_path();
+        a.remember_ask = Some(vec![(g.clone(), "Likes green tea".into())]);
+        a.forget_ask = Some(vec![(g, "Runs CachyOS".into())]);
+        let s = screen(&a);
+        assert!(s.contains("allow this one"), "{s}");
+        assert!(!s.contains("REMEMBER?") && !s.contains("FORGET?"), "{s}");
+        // once the approval is answered, FORGET? comes first, then REMEMBER?
+        a.convo.approval = None;
+        let s = screen(&a);
+        assert!(s.contains("FORGET?") && !s.contains("REMEMBER?"), "{s}");
+        a.forget_ask = None;
+        assert!(screen(&a).contains("REMEMBER?"));
+    }
+
+    #[test]
     fn popup_always_shows_two_options() {
         let s = screen(&asking(true));
         assert!(s.contains("allow this one"), "{s}");
@@ -3088,5 +3246,237 @@ mod tool_view_tests {
         let s = screen(&a);
         assert!(!s.contains(&tok), "{s}");
         assert!(s.contains("•••masked•••"), "{s}");
+    }
+
+    /// One transcript, drawn through the cached or the uncached path.
+    fn chat_frame(a: &App, w: u16, cached: bool) -> ratatui::buffer::Buffer {
+        crate::theme::set(a.look.theme);
+        let mut t = Terminal::new(TestBackend::new(w, 40)).unwrap();
+        t.draw(|f| super::draw_chat_with(f, f.area(), a, cached)).unwrap();
+        t.backend().buffer().clone()
+    }
+
+    /// Every kind of line the chat draws: plain, thinking, tool call + result,
+    /// a masked secret, a long wrapped line, a system note, a plan prompt.
+    fn mixed_chat() -> App {
+        let mut a = app();
+        a.msgs.push(Msg::new(Role::User, "hello there"));
+        let mut asst = Msg::new(Role::Assistant, "Hi! Here is **bold** and `code`.");
+        asst.thinking = "let me think about it".into();
+        asst.think_ms = Some(1200);
+        a.msgs.push(asst);
+        a.msgs.push(Msg::new(Role::Assistant, "wrapping ".repeat(40)));
+        let mut asst2 = Msg::new(Role::Assistant, "Listing now.");
+        asst2.thinking = "reasoning about listing ".repeat(12);
+        asst2.think_ms = Some(15_000);
+        asst2.calls = vec![ToolCall { id: "c1".into(), name: "shell".into(), args: json!({"cmd": "ls -la"}) }];
+        a.msgs.push(asst2);
+        let body: Vec<String> = (0..8).map(|i| format!("out{i} token=sk-abcdefghijklmnopqrstuvwxyz0123")).collect();
+        let mut t = Msg::new(Role::Tool, body.join("\n"));
+        t.tool_id = Some("c1".into());
+        t.tool_name = "shell".into();
+        a.msgs.push(t);
+        a.msgs.push(Msg::new(Role::System, "a system note"));
+        let mut p = Msg::new(Role::User, "plan prompt");
+        p.plan = true;
+        a.msgs.push(p);
+        a.msgs.push(Msg::new(Role::Assistant, "Done."));
+        a
+    }
+
+    #[test]
+    fn cached_frames_equal_uncached_cell_for_cell() {
+        let mut a = mixed_chat();
+        for w in [100u16, 60] {
+            for show in [false, true] {
+                a.show_thinking = show;
+                let plain = chat_frame(&a, w, false);
+                let first = chat_frame(&a, w, true);
+                let second = chat_frame(&a, w, true); // from the cache
+                assert_eq!(first, plain, "w{w} show{show}: first cached frame differs");
+                assert_eq!(second, plain, "w{w} show{show}: cached frame differs");
+            }
+        }
+    }
+
+    #[test]
+    fn second_frame_is_served_from_cache() {
+        let a = mixed_chat();
+        chat_frame(&a, 100, true);
+        let misses = a.chat_cache.borrow().misses;
+        assert!(misses > 0, "first frame fills the cache");
+        chat_frame(&a, 100, true);
+        assert_eq!(a.chat_cache.borrow().misses, misses, "second frame re-wrapped something");
+        assert!(a.chat_cache.borrow().hits > 0);
+    }
+
+    #[test]
+    fn width_change_invalidates() {
+        let a = mixed_chat();
+        let wide = chat_frame(&a, 100, true);
+        let before = a.chat_cache.borrow().misses;
+        let narrow = chat_frame(&a, 60, true);
+        assert!(a.chat_cache.borrow().misses > before, "new width must re-wrap");
+        assert_eq!(narrow, chat_frame(&a, 60, false));
+        assert_ne!(wide, narrow);
+    }
+
+    #[test]
+    fn toggle_show_thinking_invalidates() {
+        let mut a = mixed_chat();
+        let collapsed = chat_frame(&a, 100, true);
+        a.show_thinking = true;
+        let expanded = chat_frame(&a, 100, true);
+        assert_eq!(expanded, chat_frame(&a, 100, false), "expanded must match uncached");
+        assert_ne!(collapsed, expanded, "expanding must change the screen");
+        a.show_thinking = false;
+        assert_eq!(chat_frame(&a, 100, true), collapsed, "collapsing again restores it");
+    }
+
+    #[test]
+    fn appended_token_updates_last_message() {
+        let mut a = mixed_chat();
+        chat_frame(&a, 100, true);
+        a.msgs.last_mut().unwrap().text.push_str(" streamed tokens");
+        let cached = chat_frame(&a, 100, true);
+        assert_eq!(cached, chat_frame(&a, 100, false));
+        assert!(a.chat_plain.borrow().iter().any(|l| l.contains("streamed tokens")));
+    }
+
+    #[test]
+    fn chat_plain_matches_uncached() {
+        let a = mixed_chat();
+        chat_frame(&a, 100, false);
+        let plain = a.chat_plain.borrow().clone();
+        chat_frame(&a, 100, true);
+        chat_frame(&a, 100, true);
+        assert_eq!(*a.chat_plain.borrow(), plain);
+        assert!(plain.iter().any(|l| l.contains("token=")), "masked line present");
+    }
+
+    #[test]
+    fn theme_change_invalidates() {
+        let mut a = mixed_chat();
+        chat_frame(&a, 100, true);
+        a.look.theme = crate::theme::Theme::from_gradient((10, 200, 10), (200, 10, 200));
+        let cached = chat_frame(&a, 100, true);
+        assert_eq!(cached, chat_frame(&a, 100, false), "new theme must redraw");
+    }
+
+    /// Three answers with the same role and no thinking: only their text tells them apart.
+    fn same_role_chat() -> App {
+        let mut a = app();
+        for t in ["apple", "banana", "cherry"] {
+            a.msgs.push(Msg::new(Role::Assistant, t));
+        }
+        a
+    }
+
+    #[test]
+    fn removing_first_message_shifts_indices() {
+        let mut a = same_role_chat();
+        chat_frame(&a, 100, true);
+        // remove "apple": every later message moves down one slot
+        let i = a.msgs.iter().position(|m| m.text == "apple").unwrap();
+        a.msgs.remove(i);
+        let cached = chat_frame(&a, 100, true);
+        assert_eq!(cached, chat_frame(&a, 100, false));
+        let plain = a.chat_plain.borrow().clone();
+        assert!(plain.iter().any(|l| l.contains("banana")));
+        assert!(!plain.iter().any(|l| l.contains("apple")), "old text must be gone");
+    }
+
+    #[test]
+    fn clear_then_new_messages_invalidate() {
+        let mut a = same_role_chat();
+        chat_frame(&a, 100, true);
+        a.msgs.clear(); // /clear
+        a.msgs.push(Msg::new(Role::Assistant, "alpha"));
+        a.msgs.push(Msg::new(Role::Assistant, "beta"));
+        let cached = chat_frame(&a, 100, true);
+        assert_eq!(cached, chat_frame(&a, 100, false));
+        let plain = a.chat_plain.borrow().clone();
+        assert!(plain.iter().any(|l| l.contains("alpha")));
+        assert!(!plain.iter().any(|l| l.contains("cherry")));
+    }
+
+    #[test]
+    fn tool_states_invalidate() {
+        let call = ToolCall { id: "c1".into(), name: "shell".into(), args: json!({"cmd": "ls"}) };
+        let mut a = app();
+        let mut asst = Msg::new(Role::Assistant, "Listing.");
+        asst.calls = vec![call.clone()];
+        a.msgs.push(asst);
+        // idle, no result yet: this frame is stored in the cache
+        assert_eq!(chat_frame(&a, 100, true), chat_frame(&a, 100, false));
+        // waiting for approval
+        a.convo.approval = Some(crate::convo::Approval::new(call.clone(), None, false, &a.tool_ctx));
+        assert_eq!(chat_frame(&a, 100, true), chat_frame(&a, 100, false));
+        assert!(a.chat_plain.borrow().iter().any(|l| l.contains("waiting for you")));
+        // answered (no result yet): the stored frame must not come back
+        a.convo.approval = None;
+        assert_eq!(chat_frame(&a, 100, true), chat_frame(&a, 100, false));
+        assert!(!a.chat_plain.borrow().iter().any(|l| l.contains("waiting for you")));
+        // running
+        let (_tx, rx) = std::sync::mpsc::channel();
+        a.convo.running = Some(crate::convo::Running {
+            call: call.clone(),
+            rx,
+            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            abandoned: false,
+            fallback: crate::tools::ToolCtx::default(),
+        });
+        chat_frame(&a, 100, true);
+        assert!(a.chat_plain.borrow().iter().any(|l| l.contains("running")));
+        // done: the result arrives
+        a.convo.running = None;
+        let mut r = Msg::new(Role::Tool, "file.txt");
+        r.tool_id = Some("c1".into());
+        r.tool_name = "shell".into();
+        a.msgs.push(r);
+        let done = chat_frame(&a, 100, true);
+        assert_eq!(done, chat_frame(&a, 100, false));
+        assert!(a.chat_plain.borrow().iter().any(|l| l.contains("file.txt")));
+        assert!(!a.chat_plain.borrow().iter().any(|l| l.contains("running")));
+    }
+
+    /// Timing note (asserts nothing): 500 messages, uncached vs cached frames.
+    /// Run: cargo test chat_frame_timing_500 -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn chat_frame_timing_500() {
+        let mut a = app();
+        for i in 0..500 {
+            if i % 2 == 0 {
+                a.msgs.push(Msg::new(Role::User, format!("question {i} about the thing")));
+            } else {
+                let mut m = Msg::new(Role::Assistant, "an answer with some words ".repeat(12));
+                m.thinking = "thinking words ".repeat(20);
+                m.think_ms = Some(900);
+                if i % 10 == 1 {
+                    m.calls = vec![ToolCall { id: format!("c{i}"), name: "shell".into(), args: json!({"cmd": "ls"}) }];
+                    let mut r = Msg::new(Role::Tool, "x\ny\nz token=sk-abcdefghijklmnopqrstuvwxyz0123");
+                    r.tool_id = Some(format!("c{i}"));
+                    r.tool_name = "shell".into();
+                    a.msgs.push(m);
+                    a.msgs.push(r);
+                    continue;
+                }
+                a.msgs.push(m);
+            }
+        }
+        const N: u32 = 20;
+        let t0 = std::time::Instant::now();
+        for _ in 0..N {
+            chat_frame(&a, 100, false);
+        }
+        let uncached = t0.elapsed() / N;
+        chat_frame(&a, 100, true); // fill
+        let t1 = std::time::Instant::now();
+        for _ in 0..N {
+            chat_frame(&a, 100, true);
+        }
+        let cached = t1.elapsed() / N;
+        eprintln!("chat frame, 500 msgs: uncached {uncached:?}/frame, cached {cached:?}/frame");
     }
 }

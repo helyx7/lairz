@@ -157,6 +157,56 @@ fn install_dest() -> std::path::PathBuf {
         .join(".local/bin/lairz")
 }
 
+/// cargo flags for `lairz update`: the same as install.sh (`--locked` keeps
+/// the versions pinned in Cargo.lock; without it the lock may be updated).
+fn update_build_args(manifest: &std::path::Path, locked: bool) -> Vec<std::ffi::OsString> {
+    let mut v: Vec<std::ffi::OsString> = vec!["build".into(), "--release".into()];
+    if locked {
+        v.push("--locked".into());
+    }
+    v.push("--manifest-path".into());
+    v.push(manifest.as_os_str().to_os_string());
+    v
+}
+
+/// How the release build went.
+#[derive(Debug)]
+enum Build {
+    /// built with --locked, as install.sh does
+    Locked,
+    /// --locked failed, the retry without it worked
+    Unlocked,
+    /// both attempts failed
+    Failed,
+}
+
+/// Shown when the build only worked without --locked.
+const LOCK_WARNING: &str = "⚠ Cargo.lock was out of date: built without --locked";
+
+/// Build the release binary. `run` runs cargo with these args and says
+/// whether it succeeded. One retry without --locked, and no more.
+fn build_release(
+    manifest: &std::path::Path,
+    mut run: impl FnMut(&[std::ffi::OsString]) -> bool,
+) -> Build {
+    if run(&update_build_args(manifest, true)) {
+        Build::Locked
+    } else if run(&update_build_args(manifest, false)) {
+        Build::Unlocked
+    } else {
+        Build::Failed
+    }
+}
+
+/// Shown when the source moved to `new` but the build failed, so the
+/// installed binary is still `old`.
+fn stuck_message(new: &str, old: &str) -> String {
+    format!(
+        "source moved to v{new}, but the installed binary is still v{old}.\n\
+         Try again: run `lairz update`, or from the source folder run ./install.sh"
+    )
+}
+
 /// `lairz update`: pull latest source, rebuild release, reinstall the binary.
 /// `fetched`: origin was just fetched (update popup), so only fast-forward
 /// to it — no second trip to GitHub.
@@ -204,12 +254,25 @@ fn cmd_update(fetched: bool) -> io::Result<()> {
             Command::new("git").args(["-C", repo.to_str().unwrap(), "merge", "--ff-only", "-q", "origin/main"]),
         )?;
     }
-    step(
-        "cargo build --release",
+    let built = build_release(&repo.join("Cargo.toml"), |args| {
+        let locked = if args.iter().any(|a| a.to_str() == Some("--locked")) { " --locked" } else { "" };
+        println!("\x1b[2m▶ cargo build --release{locked}\x1b[0m");
         Command::new("cargo")
-            .args(["build", "--release"])
-            .current_dir(&repo),
-    )?;
+            .args(args)
+            .current_dir(&repo)
+            .status()
+            .map(|st| st.success())
+            .unwrap_or(false)
+    });
+    match built {
+        Build::Locked => {}
+        Build::Unlocked => println!("\x1b[1;33m{LOCK_WARNING}\x1b[0m"),
+        Build::Failed => {
+            let new = std::fs::read_to_string(repo.join("VERSION")).map(|v| v.trim().to_string()).unwrap_or_else(|_| "?".into());
+            println!("\x1b[1;31m{}\x1b[0m", stuck_message(&new, &old));
+            return Err(io::Error::other("cargo build failed"));
+        }
+    }
     step(
         "install",
         Command::new("install").args([
@@ -443,6 +506,15 @@ fn handle_key(app: &mut App, k: KeyEvent) {
         match code {
             KeyCode::Char('y') | KeyCode::Enter => app.answer_forget(true),
             KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('q') => app.answer_forget(false),
+            _ => {}
+        }
+        return;
+    }
+    // remember popup (after FORGET?): y = save, esc = skip
+    if app.remember_ask.is_some() && app.forget_ask.is_none() {
+        match code {
+            KeyCode::Char('y') | KeyCode::Enter => app.answer_remember(true),
+            KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('q') => app.answer_remember(false),
             _ => {}
         }
         return;
@@ -836,6 +908,65 @@ fn run_backend(term: &mut Term, app: &mut App, idx: usize) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn update_retries_once_without_lock_and_warns() {
+        use super::{build_release, update_build_args, Build, LOCK_WARNING};
+        let m = std::path::Path::new("/src/lairz/Cargo.toml");
+        let mut calls: Vec<Vec<String>> = Vec::new();
+        // locked build works: no retry
+        calls.clear();
+        let got = build_release(m, |a| {
+            calls.push(a.iter().map(|x| x.to_string_lossy().into_owned()).collect());
+            true
+        });
+        assert!(matches!(got, Build::Locked));
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].contains(&"--locked".to_string()));
+        // locked fails, plain works: one retry without --locked
+        calls.clear();
+        let got = build_release(m, |a| {
+            calls.push(a.iter().map(|x| x.to_string_lossy().into_owned()).collect());
+            calls.len() > 1
+        });
+        assert!(matches!(got, Build::Unlocked));
+        assert_eq!(calls.len(), 2);
+        assert!(!calls[1].contains(&"--locked".to_string()));
+        assert_eq!(calls[1], update_build_args(m, false).iter().map(|x| x.to_string_lossy().into_owned()).collect::<Vec<_>>());
+        assert!(LOCK_WARNING.contains("Cargo.lock was out of date: built without --locked"));
+        // both fail: give up after the retry
+        calls.clear();
+        let got = build_release(m, |a| {
+            calls.push(a.iter().map(|x| x.to_string_lossy().into_owned()).collect());
+            false
+        });
+        assert!(matches!(got, Build::Failed));
+        assert_eq!(calls.len(), 2);
+    }
+
+    #[test]
+    fn stuck_message_says_what_happened_and_how_to_retry() {
+        use super::stuck_message;
+        let m = stuck_message("0.2.0", "0.1.0");
+        assert!(m.contains("source moved to v0.2.0"), "{m}");
+        assert!(m.contains("installed binary is still v0.1.0"), "{m}");
+        assert!(m.contains("lairz update"), "{m}");
+        assert!(m.contains("./install.sh"), "{m}");
+    }
+
+    #[test]
+    fn update_builds_locked_like_install_sh() {
+        use super::update_build_args;
+        let args = update_build_args(std::path::Path::new("/src/lairz/Cargo.toml"), true);
+        let got: Vec<String> = args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            got,
+            ["build", "--release", "--locked", "--manifest-path", "/src/lairz/Cargo.toml"]
+        );
+    }
+
     use super::handle_key;
     use crate::app::{App, Role};
     use crate::config::Config;
@@ -875,6 +1006,42 @@ mod tests {
 
     fn press(a: &mut App, c: KeyCode) {
         handle_key(a, KeyEvent::new(c, KeyModifiers::NONE));
+    }
+
+    #[test]
+    fn approval_is_answered_before_remember() {
+        use crate::memory;
+        let mut a = app();
+        let pr = memory::profile_path(&a.cfg.profile);
+        let _ = std::fs::remove_file(&pr);
+        asking(&mut a);
+        a.remember_ask = Some(vec![(pr.clone(), "Likes green tea".into())]);
+        press(&mut a, KeyCode::Enter); // the approval, not the remember popup
+        assert!(a.convo.approval.is_none());
+        assert!(a.remember_ask.is_some(), "still pending");
+        assert!(memory::load(&pr).is_empty());
+        press(&mut a, KeyCode::Char('y'));
+        assert_eq!(memory::load(&pr), vec!["Likes green tea"]);
+        assert!(a.remember_ask.is_none());
+    }
+
+    #[test]
+    fn forget_is_answered_before_remember() {
+        use crate::memory;
+        let mut a = app();
+        let (g, pr) = (memory::global_path(), memory::profile_path(&a.cfg.profile));
+        let _ = std::fs::remove_file(&g);
+        let _ = std::fs::remove_file(&pr);
+        memory::add(&g, "Runs CachyOS");
+        a.forget_ask = Some(vec![(g.clone(), "Runs CachyOS".into())]);
+        a.remember_ask = Some(vec![(pr.clone(), "Likes green tea".into())]);
+        press(&mut a, KeyCode::Char('y')); // forget first
+        assert!(memory::load(&g).is_empty(), "forgotten");
+        assert!(a.forget_ask.is_none());
+        assert!(a.remember_ask.is_some(), "remember still waits");
+        press(&mut a, KeyCode::Char('n')); // remember: skip
+        assert!(a.remember_ask.is_none());
+        assert!(memory::load(&pr).is_empty(), "skipped, not saved");
     }
 
     #[test]

@@ -9,7 +9,7 @@
 </pre>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-1.19.0.0-ee2c2c">
+  <img alt="version" src="https://img.shields.io/badge/version-1.19.1.0-ee2c2c">
   <img alt="rust" src="https://img.shields.io/badge/rust-%E2%89%A51.88-ee2c2c?logo=rust&logoColor=white">
   <img alt="tui" src="https://img.shields.io/badge/TUI-ratatui-8c1818">
   <img alt="platform" src="https://img.shields.io/badge/linux-CachyOS%20%C2%B7%20Arch%20%C2%B7%20Fedora%20%C2%B7%20Debian%20%C2%B7%20NixOS-111111?logo=linux&logoColor=white">
@@ -46,7 +46,7 @@ What a fresh install looks like (default LAIRZ profile, Blood theme, skull; the 
   ████  █  █  ███  █  █  ████     ████▄▄▄▄████
   ▀▀▀▀  ▀  ▀  ▀▀▀  ▀  ▀  ▀▀▀▀     ████████████
                                    ▀▀ ▀▀ ▀▀ ▀▀
-  LAIRZ  ·  local AI model manager  ·  v1.19.0.0
+  LAIRZ  ·  local AI model manager  ·  v1.19.1.0
 
    ▌ 1 ○ Example 8B (edit me)        missing   :8080 llama.cpp
 
@@ -346,7 +346,13 @@ Each model shows `●` when its server is up (`○` down) and its size. On a wid
 - **Loading** — opening a model whose server is off starts it and shows a bar on the input line (`◐ loading … 62 %  9 s`, `retry` if it had to restart). Type and press ⏎ meanwhile: the message goes out by itself when the model is ready.
 - **Speed & context** — after each answer the line under the input shows how fast it was (`12.3 t/s`) and how full the model's context is (`ctx 3.2k/16k`, highlighted past 80 %). On a narrow screen the least important parts drop out instead of overlapping the hints. **Stats → usage** shows each model's average t/s and the largest context used this month.
 - **Skills** — `/skills` picks a skill for this chat (folders with a `SKILL.md`, the Claude Code / OpenCode format, in `~/.config/lairz/skills/`); its instructions go to the model and `✦ name` shows under the input. `/skills import` copies yours from `~/.claude/skills` and `~/.config/opencode/skills`; `/skills off` stops.
-- **Memory** — LairZ remembers useful facts about you: a **global** memory (all profiles and models) and one **per profile**. Both go to the model at the start of every chat. Save with `/remember <fact>` (profile) or `/remember global <fact>`; the model also saves lasting facts itself (`✓ remembered` toast, near-copies skipped, passwords/keys never stored). When the model thinks a fact is outdated, a **FORGET?** popup asks you first; `/forget <words>` does the same. `/memory` lists everything; in profiles `r` edits the profile memory, `g` the global one.
+- **Memory** — off by default. Each profile has its own *memory* setting (settings → *memory*):
+  - `off` — nothing is sent to the model or saved from its answers; its `<remember>` / `<forget>` tags are hidden and ignored.
+  - `ask` — when the model wants to save a fact, a **REMEMBER?** popup asks first: `y` or `⏎` saves, `esc` / `n` skips.
+  - `auto` — the model's facts are saved at once (`✓ remembered` toast).
+
+  When it is on, LairZ keeps a **global** memory (all profiles and models) and one **per profile**; both go to the model at the start of every chat. Near-copies are skipped; passwords and keys are never stored. A fact the model thinks is outdated opens a **FORGET?** popup, in any mode but `off`.
+  The manual commands work whatever the setting: `/remember <fact>` (profile) or `/remember global <fact>`, `/forget <words>` (asks first), and `/memory` (lists everything; with memory off it says the list is not sent to the model). In profiles `r` edits the profile memory, `g` the global one.
 - **Pictures** — `/image <file>` attaches a png/jpg/webp/gif/bmp to your next message (`📎 picture` shows under the input). Needs a model with an `mmproj` vision file.
 
 | command | what it does |
@@ -508,7 +514,7 @@ Environment: `LAIRZ_SRC` (source checkout for `lairz update`), `LAIRZ_BIN` (wher
 | NixOS / home-manager flake input | `nix flake update lairz`, then rebuild your system / home |
 | by hand | `git -C ~/tools/lairz pull`, then the two [By hand](#by-hand) commands again |
 
-What `lairz update` does: `git fetch` + fast-forward to `origin/main` in your checkout, `cargo build --release`, then copies the new binary to `~/.local/bin/lairz` (or `$LAIRZ_BIN`). Your settings, profiles, models and history are not touched. It needs the same GitHub access as the first clone, and `cargo` in your PATH.
+What `lairz update` does: `git fetch` + fast-forward to `origin/main` in your checkout, `cargo build --release --locked`, then copies the new binary to `~/.local/bin/lairz` (or `$LAIRZ_BIN`). If `Cargo.lock` is out of date, it retries once without `--locked` and prints `⚠ Cargo.lock was out of date: built without --locked`; that retry can change `Cargo.lock` in your checkout. If both builds fail, it says the source is at one version but the installed binary is still the old one. Your settings, profiles, models and history are not touched. It needs the same GitHub access as the first clone, and `cargo` in your PATH.
 
 Running `./install.sh` again also works: it rebuilds from the checkout it sits in.
 

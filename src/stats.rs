@@ -10,14 +10,12 @@ pub struct Gpu {
 }
 
 pub fn gpus() -> Vec<Gpu> {
-    let out = Command::new("nvidia-smi")
-        .args([
-            "--query-gpu=name,memory.used,memory.total,utilization.gpu,temperature.gpu",
-            "--format=csv,noheader,nounits",
-        ])
-        .output();
+    let out = crate::sampler::nvidia_smi(&[
+        "--query-gpu=name,memory.used,memory.total,utilization.gpu,temperature.gpu",
+        "--format=csv,noheader,nounits",
+    ]);
     let mut v = Vec::new();
-    if let Ok(o) = out {
+    if let Some(o) = out {
         let s = String::from_utf8_lossy(&o.stdout);
         for line in s.lines() {
             let f: Vec<&str> = line.split(',').map(|x| x.trim()).collect();
@@ -276,5 +274,30 @@ mod tests {
         assert_eq!(cpu_percent(a, b), 25.0);
         assert!(parse_cpu_line("cpu 1 2").is_none());
         assert!(cpu_times().is_some()); // Linux (and macOS)
+    }
+
+    #[test]
+    fn gpus_gives_up_on_a_hung_nvidia_smi() {
+        // a stand-in nvidia-smi that hangs: gpus() must return in time, empty
+        let dir = crate::paths::use_test_root("gpus-hang");
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let fake = bin.join("nvidia-smi");
+        std::fs::write(&fake, "#!/bin/sh\nsleep 8\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // PATH is process-wide: it is restored below, and no other test runs
+        // nvidia-smi, so the fake one cannot leak into them
+        let old = std::env::var_os("PATH").unwrap_or_default();
+        let mut path = std::ffi::OsString::from(&bin);
+        path.push(":");
+        path.push(&old);
+        std::env::set_var("PATH", &path);
+        let t = std::time::Instant::now();
+        let g = gpus();
+        let took = t.elapsed();
+        std::env::set_var("PATH", &old);
+        assert!(took < std::time::Duration::from_secs(6), "took {took:?}");
+        assert!(g.is_empty());
     }
 }

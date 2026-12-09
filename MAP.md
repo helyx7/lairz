@@ -1,5 +1,5 @@
 # MAP — LairZ
-Updated: 2026-12-09 (v1.19.0.0: secret masking, diff view)
+Updated: 2026-12-09 (v1.19.1.0: memory off/ask/auto, chat line cache, toast queue)
 
 ## What it is
 Rust + ratatui TUI to chat with local llama.cpp models, start/stop their systemd user servers, and show GPU/usage stats. Binary `lairz` (was Zoko57).
@@ -12,11 +12,11 @@ Rust + ratatui TUI to chat with local llama.cpp models, start/stop their systemd
 - CI: `.github/workflows/ci.yml` (5 distros + nix, smoke test `lairz --version`; macOS arm64 + Intel build/test/install)
 
 ## Layout
-- `src/main.rs` — entry, CLI (`update|setup|version`), event loop `run`, key handling `handle_key` / `handle_chat_key`, `run_backend`
-- `src/app.rs` — `App` state, `Screen` enum, slash `Command` list (~l.437), `send()` builds the chat request + system notes (~l.694), `PLAN_NOTE`, memory popup `plan_stops`
-- `src/ui.rs` — all drawing (`draw`, menu, settings, stats, usage calendar, chat view)
+- `src/main.rs` — entry, CLI (`update|setup|version`), event loop `run`, key handling `handle_key` / `handle_chat_key`, `run_backend`; `lairz update` → `build_release` (`--locked`, one retry without it)
+- `src/app.rs` — `App` state, `Screen` enum, slash `Command` list (~l.437), `send()` builds the chat request + system notes (~l.694), `PLAN_NOTE`, memory popup `plan_stops`; memory mode gate (`memory` off|ask|auto, REMEMBER?/FORGET? popups); toast queue `App.toast_queue` (`queue_toast` / `expire_toast`, one toast at a time)
+- `src/ui.rs` — all drawing (`draw`, menu, settings, stats, usage calendar, chat view); chat line cache `ChatCache` (keyed by `message_key`; `draw_chat_with(cached=false)` is the uncached reference path, used by the cell-for-cell tests)
 - `src/setup.rs` — setup wizard (FirstRun/New modes), profile manager, alias install
-- `src/stream.rs` — background SSE worker, `Ev` events (tokens, reasoning, usage, speed)
+- `src/stream.rs` — background SSE worker, `Ev` events (tokens, reasoning, usage, speed); `spawn` (600 s) → `spawn_with_timeout(url, body, read_timeout)`; EOF without `[DONE]` is an error
 - `src/chat.rs` — older plain-terminal HTTP chat loop + themed header
 - `src/convo.rs` — agent loop state: message queue, grants (1/2/3 scopes), bad-call counter, pending approval, running tool
 - `src/tools/mod.rs` — tool registry: names, JSON schemas, dispatch to runners; `diff_lines` (unified diff for the approval popup)
@@ -26,7 +26,7 @@ Rust + ratatui TUI to chat with local llama.cpp models, start/stop their systemd
 - `src/tools/guard.rs` — permission check per mode + always-ask list (`always_ask` in config)
 - `src/tools/secrets.rs` — secret masking for the chat view (`mask`, display only) + refusal of `web_fetch` URLs containing a seen secret
 - `src/tools/parse.rs` — streamed tool-call parsing and repair of broken JSON arguments
-- `src/tools/fake.rs` — fake llama-server (SSE) for tests + `lairz fake-server` debug subcommand
+- `src/tools/fake.rs` — fake llama-server (SSE) for tests + `lairz fake-server` debug subcommand; test knobs `close_early` (drop the connection mid-answer), `stall_ms` (silent server)
 - `src/backend.rs` — builds the command to launch a model (llama.cpp / python / vllm)
 - `src/model.rs` — `Model`, `Backend`, reads `models.toml`
 - `src/profile.rs` — profiles (max 3): `profiles/<slug>/{profile.toml,models.toml}`; `read()` returns parse errors, `ensure()` never overwrites an existing profile.toml
@@ -38,7 +38,7 @@ Rust + ratatui TUI to chat with local llama.cpp models, start/stop their systemd
 - `src/launchd.rs` — macOS server control: launchd agents `~/Library/LaunchAgents/<label>.plist`, `launchctl` start/stop, ctx/threads rewritten into `ProgramArguments` (original saved in `~/.local/share/lairz/launchd/`)
 - `src/macos.rs` — macOS probes + parsers (Mach CPU ticks, `vm_stat`, `sysctl`, `ps`, `system_profiler`, `ioreg`, `sw_vers`); `run()` = command with timeout
 - `src/paths.rs` — config/data dirs, old zoko57 migration (temp dir + rename), test root, `write_atomic` (temp + rename, follows symlinks) used by every save
-- `src/memory.rs` — global + per-profile `memory.md`, `<remember>`/`<forget>` tags
+- `src/memory.rs` — global + per-profile `memory.md`, `<remember>`/`<forget>` tags; `accept` + `add` split, `would_save` checks without writing. The mode itself is `Settings.memory` (`profile.rs`, default `off`; `config.rs` for the global default)
 - `src/skills.rs` — `SKILL.md` skills from `~/.config/lairz/skills`
 - `src/stats.rs` — GPU (nvidia-smi), RAM/VRAM, per-unit memory, running servers
 - `src/usage.rs` — token history `~/.local/share/lairz/usage/YYYY-MM.jsonl`

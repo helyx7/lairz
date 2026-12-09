@@ -80,6 +80,13 @@ pub struct MemAsk {
 /// Head room kept free on top of the model files (KV cache, buffers).
 const MEM_MARGIN: u64 = 1 << 30;
 
+/// Startup messages in the order they are shown: config.toml first, then the
+/// active profile.toml (`prof` is the error toast `load_profile` made). Each
+/// one gets its own toast, one after another; nothing is overwritten.
+pub fn start_toasts(cfg: Option<&str>, prof: Option<String>) -> Vec<String> {
+    cfg.map(|c| format!("✗ config.toml: {c} (not saved)")).into_iter().chain(prof).collect()
+}
+
 /// Which running servers to stop (largest first) so `need` fits in `free`.
 /// `running` is (model index, bytes it frees when stopped).
 /// Empty when it already fits or when nothing would help.
@@ -200,11 +207,15 @@ pub struct App {
     pub sel: Option<Sel>,
     /// plain text of every transcript line from the last draw
     pub chat_plain: std::cell::RefCell<Vec<String>>,
+    /// drawn lines of each transcript message, reused between frames
+    pub chat_cache: std::cell::RefCell<crate::ui::ChatCache>,
     /// screen rect the transcript was drawn in + first visible line
     pub chat_rect: std::cell::Cell<ratatui::layout::Rect>,
     pub chat_top: std::cell::Cell<usize>,
     /// short popup message ("copied 42 chars") and when it was shown
     pub toast: Option<(String, std::time::Instant)>,
+    /// messages waiting for the current toast to end (shown in order)
+    pub toast_queue: std::collections::VecDeque<String>,
     /// highlighted row in the command popup
     pub cmd_idx: usize,
     /// input cursor, counted in chars from the END (0 = after the last char),
@@ -273,6 +284,10 @@ pub struct App {
     pub skill_list: Vec<crate::skills::Skill>,
     /// memory facts waiting for "forget?" confirmation: (file, fact)
     pub forget_ask: Option<Vec<(std::path::PathBuf, String)>>,
+    /// facts the model wants saved, waiting for "remember?" (memory = ask): (file, fact)
+    pub remember_ask: Option<Vec<(std::path::PathBuf, String)>>,
+    /// the "memory is off" line was shown in this chat already
+    pub memory_off_noted: bool,
     /// characters sent in the current request (for estimates)
     pub req_chars: usize,
     // --- stats: usage tab ---
@@ -551,7 +566,7 @@ pub const PLACEHOLDERS: &[&str] = &[
     "/clear to reset chat",
 ];
 
-pub const SETTINGS_FIELDS: usize = 12;
+pub const SETTINGS_FIELDS: usize = 13;
 
 /// A slash command: canonical name, aliases, argument hint, description.
 pub struct Command {
@@ -629,8 +644,10 @@ impl App {
         crate::profile::ensure_default(&cfg.profile);
         let mut app = App::bare(cfg, Vec::new(), Vec::new());
         app.load_profile();
-        if let Some(e) = app.cfg.load_err.clone() {
-            app.toast(format!("✗ config.toml: {e} (not saved)"));
+        // both files may be broken: each gets its own toast, in turn
+        let prof = app.toast.take().map(|(m, _)| m);
+        for m in start_toasts(app.cfg.load_err.as_deref(), prof) {
+            app.queue_toast(m);
         }
         if app.cfg.update_check != "off" {
             app.update_rx = Some(crate::update::spawn_check());
@@ -764,9 +781,11 @@ impl App {
             do_update: false,
             sel: None,
             chat_plain: std::cell::RefCell::new(Vec::new()),
+            chat_cache: Default::default(),
             chat_rect: std::cell::Cell::new(ratatui::layout::Rect::default()),
             chat_top: std::cell::Cell::new(0),
             toast: None,
+            toast_queue: Default::default(),
             cmd_idx: 0,
             cursor_back: 0,
             thinking: false,
@@ -801,6 +820,8 @@ impl App {
             pending_image: None,
             mem_ask: None,
             forget_ask: None,
+            remember_ask: None,
+            memory_off_noted: false,
             active_skill: None,
             skill_list: Vec::new(),
             req_chars: 0,
@@ -839,6 +860,7 @@ impl App {
     pub fn enter_chat(&mut self, idx: usize) {
         self.chat_model = idx;
         self.msgs.clear();
+        self.memory_off_noted = false;
         self.secrets_seen.clear();
         self.input.clear();
         self.streaming = false;
@@ -959,10 +981,14 @@ impl App {
         let mut arr: Vec<serde_json::Value> = Vec::new();
         // one system message only: some chat templates (Qwen) reject a
         // second one, so memory, skill and plan note are joined
-        let mut sys = vec![crate::memory::system_note(
-            &crate::memory::load(&crate::memory::global_path()),
-            &crate::memory::load(&crate::memory::profile_path(&self.cfg.profile)),
-        )];
+        // memory off: no facts and no word about memory in the system message
+        let mut sys = Vec::new();
+        if self.memory_mode() != "off" {
+            sys.push(crate::memory::system_note(
+                &crate::memory::load(&crate::memory::global_path()),
+                &crate::memory::load(&crate::memory::profile_path(&self.cfg.profile)),
+            ));
+        }
         if self.cfg.pc_info {
             sys.push(crate::sysinfo::spec_note()); // cached after the first build
         }
@@ -972,7 +998,10 @@ impl App {
         if self.mode == ChatMode::Plan {
             sys.push(PLAN_NOTE.to_string());
         }
-        arr.push(serde_json::json!({"role": "system", "content": sys.join("\n\n---\n\n")}));
+        // one system message, and only when it has something in it
+        if !sys.is_empty() {
+            arr.push(serde_json::json!({"role": "system", "content": sys.join("\n\n---\n\n")}));
+        }
         for m in &self.msgs {
             match m.role {
                 Role::System => continue,
@@ -1095,6 +1124,7 @@ impl App {
             }
             "/clear" => {
                 self.msgs.clear();
+                self.memory_off_noted = false;
                 self.secrets_seen.clear();
                 self.msgs.push(Msg::new(Role::System, String::new()));
                 self.scroll_top = None;
@@ -1263,7 +1293,11 @@ impl App {
                 use crate::memory;
                 let g = memory::load(&memory::global_path());
                 let pr = memory::load(&memory::profile_path(&self.cfg.profile));
-                let mut t = format!("memory · global {} · profile {} {}", g.len(), self.cfg.profile, pr.len());
+                let mut t = String::new();
+                if self.memory_mode() == "off" {
+                    t.push_str("(memory is off: not sent to the model)\n");
+                }
+                t.push_str(&format!("memory · global {} · profile {} {}", g.len(), self.cfg.profile, pr.len()));
                 for (name, list) in [("global", &g), ("profile", &pr)] {
                     t.push_str(&format!("\n  {name}:"));
                     if list.is_empty() {
@@ -1617,10 +1651,23 @@ impl App {
 
     /// Drop the toast once it has been visible long enough.
     pub fn expire_toast(&mut self) {
-        if let Some((_, t)) = &self.toast {
-            if t.elapsed().as_millis() > TOAST_MS {
-                self.toast = None;
+        if self.toast.as_ref().is_some_and(|(_, t)| t.elapsed().as_millis() > TOAST_MS) {
+            self.toast = None;
+        }
+        // the next waiting message takes the empty place
+        if self.toast.is_none() {
+            if let Some(next) = self.toast_queue.pop_front() {
+                self.toast(next);
             }
+        }
+    }
+
+    /// Show `msg` now, or once the toasts already waiting have been shown.
+    pub fn queue_toast(&mut self, msg: impl Into<String>) {
+        if self.toast.is_none() && self.toast_queue.is_empty() {
+            self.toast(msg);
+        } else {
+            self.toast_queue.push_back(msg.into());
         }
     }
 
@@ -1807,14 +1854,37 @@ impl App {
         self.apply_memory(acts);
     }
 
-    /// Run what the model asked for: save facts now (toast), ask before forgetting.
+    /// The profile's memory setting: "off", "ask" or "auto" (unknown = off).
+    pub fn memory_mode(&self) -> &'static str {
+        match self.cfg.memory.as_str() {
+            "ask" => "ask",
+            "auto" => "auto",
+            _ => "off",
+        }
+    }
+
+    /// Run what the model asked for. off: nothing (one line per chat).
+    /// ask: facts go to the "remember?" popup. auto: save now (toast).
+    /// Forgetting always asks first.
     fn apply_memory(&mut self, acts: Vec<crate::memory::Action>) {
         use crate::memory::{self, Action, Added};
+        let mode = self.memory_mode();
+        if mode == "off" {
+            if !acts.is_empty() && !self.memory_off_noted {
+                self.memory_off_noted = true;
+                self.sys("memory is off — not saved (/settings to turn on)".into());
+            }
+            return;
+        }
         for a in acts {
             match a {
                 Action::Remember { global, text } => {
                     let p = if global { memory::global_path() } else { memory::profile_path(&self.cfg.profile) };
-                    if let Added::Yes(f) = memory::add(&p, &text) {
+                    if mode == "ask" {
+                        if let Some(f) = memory::would_save(&p, &text) {
+                            self.remember_ask.get_or_insert_with(Vec::new).push((p, f));
+                        }
+                    } else if let Added::Yes(f) = memory::add(&p, &text) {
                         let short: String = f.chars().take(40).collect();
                         let dots = if f.chars().count() > 40 { "…" } else { "" };
                         self.toast(format!("✓ remembered: {short}{dots}"));
@@ -1824,6 +1894,28 @@ impl App {
                     self.ask_forget(&words);
                 }
             }
+        }
+    }
+
+    /// One popup at a time: a tool approval first, then FORGET?, then REMEMBER?.
+    /// The question that is not on top waits.
+    pub fn forget_on_top(&self) -> bool {
+        self.forget_ask.is_some() && self.convo.approval.is_none()
+    }
+
+    pub fn remember_on_top(&self) -> bool {
+        self.remember_ask.is_some() && self.convo.approval.is_none() && self.forget_ask.is_none()
+    }
+
+    /// "remember?" popup answer: y = save the listed facts, n / esc = skip them.
+    pub fn answer_remember(&mut self, yes: bool) {
+        let Some(facts) = self.remember_ask.take() else { return };
+        if !yes {
+            return;
+        }
+        let n = facts.iter().filter(|(p, f)| matches!(crate::memory::add(p, f), crate::memory::Added::Yes(_))).count();
+        if n > 0 {
+            self.toast(format!("✓ remembered {n} fact{}", if n == 1 { "" } else { "s" }));
         }
     }
 
@@ -2352,6 +2444,7 @@ impl App {
                 }
             }
             11 => self.cfg.pc_info = !self.cfg.pc_info,
+            12 => cycle(&mut self.cfg.memory, &["off", "ask", "auto"], dir),
             _ => {}
         }
         self.cfg.save();
@@ -2379,6 +2472,28 @@ fn cycle(cur: &mut String, opts: &[&str], dir: i32) {
 mod tests {
     use super::*;
     use crate::model::{Backend, Model};
+
+    #[test]
+    fn startup_errors_show_one_after_another() {
+        let mut a = app();
+        a.toast = None;
+        for m in start_toasts(Some("bad key"), Some("profile.toml: oops".into())) {
+            a.queue_toast(m);
+        }
+        let shown = |a: &App| a.toast.as_ref().map(|(m, _)| m.clone()).unwrap_or_default();
+        assert!(shown(&a).contains("config.toml: bad key"));
+        // the first one expires: the profile error takes its place
+        let long_ago =
+            std::time::Instant::now() - std::time::Duration::from_millis(TOAST_MS as u64 + 5);
+        a.toast.as_mut().unwrap().1 = long_ago;
+        a.expire_toast();
+        assert!(shown(&a).contains("profile.toml: oops"));
+        // and when that one expires, nothing is left
+        a.toast.as_mut().unwrap().1 = long_ago;
+        a.expire_toast();
+        assert!(a.toast.is_none());
+        assert!(start_toasts(None, None).is_empty());
+    }
 
     fn app() -> App {
         // keep any config writes (/effort etc.) away from the real ~/.config
@@ -2796,12 +2911,25 @@ mod tests {
     #[test]
     fn cd_changes_tool_cwd() {
         let mut a = app();
-        let dir = std::env::temp_dir();
+        // /cd stores the canonical path; macOS temp dir is /var -> /private/var
+        let dir = std::env::temp_dir().canonicalize().unwrap();
         a.chat_command(&format!("/cd {}", dir.display()));
         assert_eq!(a.tool_ctx.cwd, dir);
         a.chat_command("/cd /definitely/not/here");
         assert_eq!(a.tool_ctx.cwd, dir);
         assert!(a.msgs.last().unwrap().text.contains("not a folder"));
+    }
+
+    #[test]
+    fn cd_through_symlink_stores_real_path() {
+        let mut a = app();
+        let root = crate::paths::use_test_root("cd-symlink");
+        let real = root.join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        a.chat_command(&format!("/cd {}", link.display()));
+        assert_eq!(a.tool_ctx.cwd, real.canonicalize().unwrap());
     }
 
     #[test]
@@ -2940,6 +3068,7 @@ mod tests {
     fn memory_from_user_and_model() {
         use crate::memory;
         let mut a = app();
+        a.cfg.memory = "auto".into();
         let (g, pr) = (memory::global_path(), memory::profile_path(&a.cfg.profile));
         let _ = std::fs::remove_file(&g);
         let _ = std::fs::remove_file(&pr);
@@ -2972,6 +3101,135 @@ mod tests {
         // /forget with no match says so, no popup
         a.chat_command("/forget nothing-like-this");
         assert!(a.forget_ask.is_none());
+    }
+
+    #[test]
+    fn memory_off_keeps_facts_out_and_saves_nothing() {
+        use crate::memory;
+        let mut a = app();
+        assert_eq!(a.cfg.memory, "off", "off is the default");
+        let (g, pr) = (memory::global_path(), memory::profile_path(&a.cfg.profile));
+        let _ = std::fs::remove_file(&g);
+        let _ = std::fs::remove_file(&pr);
+        memory::add(&g, "Runs CachyOS");
+        memory::add(&pr, "Prefers short answers");
+        let body = a.request_body();
+        assert!(!body.contains("Runs CachyOS") && !body.contains("Prefers short answers"));
+        assert!(!body.contains("You have a memory") && !body.contains("<remember>"));
+        // the model's tag is stripped from the answer but saves nothing
+        a.input = "I'm Zoko".into();
+        a.send();
+        let (tx, rx) = std::sync::mpsc::channel();
+        a.rx = Some(rx);
+        tx.send(stream::Ev::Token("Hi Zoko!\n<remember>The user is called Zoko</remember>".into())).unwrap();
+        tx.send(stream::Ev::Done).unwrap();
+        a.drain_stream();
+        assert_eq!(a.last_answer().as_deref(), Some("Hi Zoko!"));
+        assert_eq!(memory::load(&pr), vec!["Prefers short answers"]);
+        assert!(a.remember_ask.is_none());
+        let notes = |a: &App| a.msgs.iter().filter(|m| m.text.starts_with("memory is off")).count();
+        assert_eq!(notes(&a), 1, "one line the first time");
+        a.input = "Again".into();
+        a.send();
+        let (tx, rx) = std::sync::mpsc::channel();
+        a.rx = Some(rx);
+        tx.send(stream::Ev::Token("ok<remember>Second fact</remember>".into())).unwrap();
+        tx.send(stream::Ev::Done).unwrap();
+        a.drain_stream();
+        assert_eq!(notes(&a), 1, "not again in the same chat");
+        // /memory says it is off, and /remember still works by hand
+        a.chat_command("/memory");
+        assert!(a.msgs.last().unwrap().text.starts_with("(memory is off: not sent to the model)"));
+        a.chat_command("/remember Manual fact");
+        assert!(memory::load(&pr).contains(&"Manual fact".to_string()));
+    }
+
+    #[test]
+    fn memory_ask_waits_for_yes_or_no() {
+        use crate::memory;
+        let mut a = app();
+        a.cfg.memory = "ask".into();
+        let pr = memory::profile_path(&a.cfg.profile);
+        let _ = std::fs::remove_file(&pr);
+        a.input = "I like tea".into();
+        a.send();
+        let (tx, rx) = std::sync::mpsc::channel();
+        a.rx = Some(rx);
+        tx.send(stream::Ev::Token("Good.<remember>Likes green tea</remember>".into())).unwrap();
+        tx.send(stream::Ev::Done).unwrap();
+        a.drain_stream();
+        assert_eq!(a.remember_ask.as_ref().map(|h| h.len()), Some(1), "popup opens");
+        assert!(memory::load(&pr).is_empty(), "nothing saved before yes");
+        a.answer_remember(true);
+        assert_eq!(memory::load(&pr), vec!["Likes green tea"]);
+        assert!(a.remember_ask.is_none());
+        // no: the fact is skipped
+        a.input = "I also drink coffee".into();
+        a.send();
+        let (tx, rx) = std::sync::mpsc::channel();
+        a.rx = Some(rx);
+        tx.send(stream::Ev::Token("Noted.<remember>Drinks black coffee</remember>".into())).unwrap();
+        tx.send(stream::Ev::Done).unwrap();
+        a.drain_stream();
+        assert_eq!(a.remember_ask.as_ref().map(|h| h.len()), Some(1));
+        a.answer_remember(false);
+        assert!(a.remember_ask.is_none());
+        assert_eq!(memory::load(&pr), vec!["Likes green tea"], "nothing saved after no");
+    }
+
+    #[test]
+    fn memory_auto_saves_at_once() {
+        use crate::memory;
+        let mut a = app();
+        a.cfg.memory = "auto".into();
+        let pr = memory::profile_path(&a.cfg.profile);
+        let _ = std::fs::remove_file(&pr);
+        a.input = "I'm Zoko".into();
+        a.send();
+        let (tx, rx) = std::sync::mpsc::channel();
+        a.rx = Some(rx);
+        tx.send(stream::Ev::Token("Hi!<remember>The user is called Zoko</remember>".into())).unwrap();
+        tx.send(stream::Ev::Done).unwrap();
+        a.drain_stream();
+        assert_eq!(memory::load(&pr), vec!["The user is called Zoko"]);
+        assert!(a.remember_ask.is_none());
+    }
+
+    #[test]
+    fn memory_setting_cycles_and_is_kept_per_profile() {
+        use crate::profile::{self, Profile};
+        let mut a = app();
+        let slug = "memtest".to_string();
+        profile::save(&slug, &Profile::fresh()).unwrap();
+        a.cfg.profile = slug.clone();
+        assert_eq!(profile::load(&slug).unwrap().settings.memory, "off", "fresh profile is off");
+        a.settings_idx = 12;
+        a.settings_adjust(1);
+        assert_eq!(a.cfg.memory, "ask");
+        assert_eq!(profile::load(&slug).unwrap().settings.memory, "ask");
+        a.settings_adjust(1);
+        assert_eq!(a.cfg.memory, "auto");
+        a.settings_adjust(1);
+        assert_eq!(a.cfg.memory, "off", "wraps around");
+        a.settings_adjust(-1);
+        assert_eq!(a.cfg.memory, "auto");
+        assert_eq!(profile::load(&slug).unwrap().settings.memory, "auto");
+    }
+
+    #[test]
+    fn no_empty_system_message() {
+        let mut a = app();
+        a.cfg.pc_info = false;
+        a.cfg.memory = "off".into();
+        a.mode = ChatMode::Ask;
+        let body: serde_json::Value = serde_json::from_str(&a.request_body()).unwrap();
+        let msgs = body["messages"].as_array().unwrap();
+        assert!(msgs.iter().all(|m| !(m["role"] == "system" && m["content"] == "")), "{body}");
+        // with something to say: exactly one system message
+        a.cfg.memory = "ask".into();
+        let body: serde_json::Value = serde_json::from_str(&a.request_body()).unwrap();
+        let n = body["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "system").count();
+        assert_eq!(n, 1);
     }
 
     #[test]

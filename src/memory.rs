@@ -68,19 +68,33 @@ pub enum Added {
     Secret,
 }
 
-/// Add a fact (deduplicated, case-insensitive).
-pub fn add(p: &Path, text: &str) -> Added {
+/// The fact as it would be stored, or why it would not be stored.
+fn accept(p: &Path, text: &str) -> Result<String, Added> {
     let f = clean_fact(text);
     if f.is_empty() {
-        return Added::Empty;
+        return Err(Added::Empty);
     }
     if is_secret(&f) {
-        return Added::Secret;
+        return Err(Added::Secret);
     }
+    if load(p).iter().any(|x| x.eq_ignore_ascii_case(&f) || covered(&f, x)) {
+        return Err(Added::Duplicate);
+    }
+    Ok(f)
+}
+
+/// Would `add` save this text? (nothing is written)
+pub fn would_save(p: &Path, text: &str) -> Option<String> {
+    accept(p, text).ok()
+}
+
+/// Add a fact (deduplicated, case-insensitive).
+pub fn add(p: &Path, text: &str) -> Added {
+    let f = match accept(p, text) {
+        Ok(f) => f,
+        Err(why) => return why,
+    };
     let mut facts = load(p);
-    if facts.iter().any(|x| x.eq_ignore_ascii_case(&f) || covered(&f, x)) {
-        return Added::Duplicate;
-    }
     facts.push(f.clone());
     if facts.len() > MAX_FACTS {
         let extra = facts.len() - MAX_FACTS;

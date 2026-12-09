@@ -144,6 +144,16 @@ fn stream(conn: &mut TcpStream, entry: &Value) -> std::io::Result<()> {
         }
         out_tokens += 5;
     }
+    // test switches: stop talking for `stall_ms`, or drop the connection
+    // here (no finish chunk, no [DONE]) as a server that died mid-answer
+    let stall = entry["stall_ms"].as_u64().unwrap_or(0);
+    if stall > 0 {
+        conn.flush()?;
+        thread::sleep(Duration::from_millis(stall));
+    }
+    if entry["close_early"].as_bool().unwrap_or(false) {
+        return Ok(());
+    }
     let finish = if calls.is_empty() { "stop" } else { "tool_calls" };
     let completion = out_tokens.max(1);
     send(
