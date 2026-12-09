@@ -43,7 +43,6 @@ pub fn draw(f: &mut Frame, app: &App) {
             draw_settings_modal(f, area, app);
         }
         draw_picker(f, area, app);
-        draw_approval(f, area, app);
         if app.help_open {
             draw_keys_modal(f, area, app);
         }
@@ -53,6 +52,9 @@ pub fn draw(f: &mut Frame, app: &App) {
         draw_mem_modal(f, area, app);
         draw_forget_modal(f, area, app);
         draw_remember_modal(f, area, app);
+        // the questions the keys go to are drawn last, above help
+        draw_approval(f, area, app);
+        draw_loop_ask(f, area, app);
         draw_toast(f, area, app);
         return;
     }
@@ -1743,15 +1745,116 @@ fn fact_modal(f: &mut Frame, area: Rect, title: &str, hits: &[(std::path::PathBu
     f.render_widget(Paragraph::new(lines).block(block), rect);
 }
 
+/// Width of a choice popup over the chat, and the wrap width of its body.
+fn popup_width(area: Rect) -> (u16, usize) {
+    let w = area.width.saturating_sub(4).clamp(1, 90);
+    (w, (w as usize).saturating_sub(6).max(8))
+}
+
+/// A choice popup over the chat (approval, LOOP?): an optional head line, a
+/// scrollable body, the option rows, the note line when open, and a key hint.
+pub(crate) struct ChoicePopup<'a> {
+    pub title: String,
+    /// one line above the body (approval: why it asks)
+    pub head: Option<Line<'static>>,
+    pub body: Vec<Line<'static>>,
+    pub options: Vec<(char, &'static str)>,
+    /// the note line, when it is open
+    pub note: Option<&'a str>,
+    /// what esc does here: "no" or "stop"
+    pub esc: &'static str,
+}
+
+/// Draw a choice popup. Its selection and scroll live in `ui` (`ApprovalUi`).
+pub(crate) fn draw_choice_popup(f: &mut Frame, area: Rect, ui: &crate::convo::ApprovalUi, p: ChoicePopup) {
+    let (w, _) = popup_width(area);
+    // fixed rows: top, head + blank, options, note, hint, blank, borders
+    let fixed = p.head.is_some() as usize + p.options.len() + p.note.is_some() as usize + 6;
+    let max_body = (area.height as usize * 6 / 10).max(3).min((area.height as usize).saturating_sub(fixed).max(1));
+    let body_h = p.body.len().min(max_body);
+    let max = p.body.len().saturating_sub(body_h);
+    ui.max_scroll.set(max as u16);
+    let top = (ui.scroll as usize).min(max);
+
+    let mut lines: Vec<Line> = vec![Line::from("")];
+    if let Some(head) = p.head {
+        lines.push(head);
+        lines.push(Line::from(""));
+    }
+    lines.extend(p.body.into_iter().skip(top).take(body_h));
+    lines.push(Line::from(""));
+    for (i, (key, label)) in p.options.iter().enumerate() {
+        let on = i == ui.sel;
+        lines.push(Line::from(vec![
+            Span::styled(if on { " ▌ " } else { "   " }, Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
+            Span::styled(format!("{key}  "), Style::default().fg(WHITE).add_modifier(Modifier::BOLD)),
+            Span::styled(*label, row_style(on)),
+        ]));
+    }
+    let hint = if let Some(text) = p.note {
+        lines.push(Line::from(vec![
+            Span::styled("   ❯ ", Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
+            Span::styled(format!("{text}▏"), Style::default().fg(WHITE)),
+        ]));
+        "⏎ send · esc back".to_string()
+    } else if max > 0 {
+        format!("↑↓ pick · ⏎ choose · PgUp PgDn scroll · esc {}", p.esc)
+    } else {
+        format!("↑↓ pick · ⏎ choose · esc {}", p.esc)
+    };
+    lines.push(Line::from(Span::styled(format!("   {hint}"), Style::default().fg(DIM))));
+    lines.push(Line::from(""));
+
+    let rect = centered_rect(w, lines.len() as u16 + 2, area);
+    f.render_widget(Clear, rect);
+    let block = Block::default()
+        .title(Span::styled(p.title, Style::default().fg(th().accent).add_modifier(Modifier::BOLD)))
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(th().dim))
+        .style(Style::default().bg(th().panel));
+    f.render_widget(Paragraph::new(lines).block(block), rect);
+}
+
+/// Loop question over the chat: the calls the model repeated, then the answers
+/// (keys 1-3, ↑↓ + ⏎). The held call has not run.
+fn draw_loop_ask(f: &mut Frame, area: Rect, app: &App) {
+    use crate::convo::LOOP_OPTIONS;
+    let Some(ask) = &app.convo.loop_ask else { return };
+    blur(f, area);
+    let (_, inner) = popup_width(area);
+    let orange = Color::Rgb(230, 190, 80);
+    let mut body: Vec<Line> = Vec::new();
+    for call in &ask.cycle {
+        let line = secrets::shown(&match call.name.as_str() {
+            "shell" => format!("$ {}", tool_arg(call)),
+            _ => format!("{} {}", call.name, tool_arg(call)),
+        });
+        for l in wrap(&line, inner) {
+            body.push(Line::from(Span::styled(format!(" {l}"), Style::default().fg(FG))));
+        }
+    }
+    draw_choice_popup(
+        f,
+        area,
+        &app.approval_ui,
+        ChoicePopup {
+            title: " LOOP? ".into(),
+            head: Some(Line::from(Span::styled(" the model repeated the same commands 3 times:", Style::default().fg(orange)))),
+            body,
+            options: LOOP_OPTIONS.to_vec(),
+            note: app.approval_ui.tell.as_deref(),
+            esc: "stop",
+        },
+    );
+}
+
 /// Permission question over the chat: the tool and what it will do, then
 /// the answers (keys 1-4, ↑↓ + ⏎). Long bodies scroll with PgUp / PgDn.
 fn draw_approval(f: &mut Frame, area: Rect, app: &App) {
-    use crate::convo::{shown_options, ApprovalUi, OPTIONS};
+    use crate::convo::{shown_options, OPTIONS};
     let Some(ap) = &app.convo.approval else { return };
     blur(f, area);
-    let ui: &ApprovalUi = &app.approval_ui;
-    let w = area.width.saturating_sub(4).clamp(1, 90);
-    let inner = (w as usize).saturating_sub(6).max(8);
+    let (_, inner) = popup_width(area);
     let orange = Color::Rgb(230, 190, 80);
 
     // the body: what the tool will do
@@ -1778,54 +1881,27 @@ fn draw_approval(f: &mut Frame, area: Rect, app: &App) {
         }
     }
 
-    // fixed rows: reason, options, the tell line, hint, blank rows, borders
-    let reason = ap.always.then(|| ap.reason.clone().unwrap_or_else(|| "always asks".into()));
-    let opts = shown_options(ap.always);
-    let fixed = reason.is_some() as usize + opts.len() + ui.tell.is_some() as usize + 6;
-    let max_body = (area.height as usize * 6 / 10).max(3).min((area.height as usize).saturating_sub(fixed).max(1));
-    let body_h = body.len().min(max_body);
-    let max = body.len().saturating_sub(body_h);
-    ui.max_scroll.set(max as u16);
-    let top = (ui.scroll as usize).min(max);
-
-    let mut lines: Vec<Line> = vec![Line::from("")];
-    if let Some(r) = reason {
-        lines.push(Line::from(Span::styled(format!(" {r}"), Style::default().fg(orange))));
-        lines.push(Line::from(""));
-    }
-    lines.extend(body.into_iter().skip(top).take(body_h));
-    lines.push(Line::from(""));
-    for (i, key) in opts.iter().enumerate() {
-        let (_, label) = OPTIONS.iter().find(|(k, _)| k == key).copied().unwrap_or((' ', ""));
-        let on = i == ui.sel;
-        lines.push(Line::from(vec![
-            Span::styled(if on { " ▌ " } else { "   " }, Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
-            Span::styled(format!("{key}  "), Style::default().fg(WHITE).add_modifier(Modifier::BOLD)),
-            Span::styled(label, row_style(on)),
-        ]));
-    }
-    let hint = if let Some(text) = &ui.tell {
-        lines.push(Line::from(vec![
-            Span::styled("   ❯ ", Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
-            Span::styled(format!("{text}▏"), Style::default().fg(WHITE)),
-        ]));
-        "⏎ send · esc back"
-    } else if max > 0 {
-        "↑↓ pick · ⏎ choose · PgUp PgDn scroll · esc no"
-    } else {
-        "↑↓ pick · ⏎ choose · esc no"
-    };
-    lines.push(Line::from(Span::styled(format!("   {hint}"), Style::default().fg(DIM))));
-    lines.push(Line::from(""));
-
-    let rect = centered_rect(w, lines.len() as u16 + 2, area);
-    f.render_widget(Clear, rect);
-    let block = Block::default()
-        .title(Span::styled(format!(" ⚙ {} ", ap.call.name), Style::default().fg(th().accent).add_modifier(Modifier::BOLD)))
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(th().dim))
-        .style(Style::default().bg(th().panel));
-    f.render_widget(Paragraph::new(lines).block(block), rect);
+    let head = ap.always.then(|| {
+        let reason = ap.reason.clone().unwrap_or_else(|| "always asks".into());
+        Line::from(Span::styled(format!(" {reason}"), Style::default().fg(orange)))
+    });
+    let options = shown_options(ap.always)
+        .into_iter()
+        .map(|k| (k, OPTIONS.iter().find(|(c, _)| *c == k).map_or("", |(_, l)| *l)))
+        .collect();
+    draw_choice_popup(
+        f,
+        area,
+        &app.approval_ui,
+        ChoicePopup {
+            title: format!(" ⚙ {} ", ap.call.name),
+            head,
+            body,
+            options,
+            note: app.approval_ui.tell.as_deref(),
+            esc: "no",
+        },
+    );
 }
 
 /// Diff lines of an edit or write, coloured: `-` red, `+` green, context dim.
@@ -3042,6 +3118,54 @@ mod tool_view_tests {
             .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect::<String>())
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn loop_popup_shows_the_repeated_calls_and_options() {
+        let mut a = app();
+        let call = |id: &str, cmd: &str| ToolCall { id: id.into(), name: "shell".into(), args: json!({"cmd": cmd}) };
+        a.convo.history = vec![
+            crate::convo::Ran { key: "k1".into(), call: call("c1", "git remote -v") },
+            crate::convo::Ran { key: "k2".into(), call: call("c2", "git config --local --list | grep remote") },
+        ];
+        a.convo.loop_ask = Some(crate::convo::LoopAsk {
+            held: call("c3", "git remote -v"),
+            cycle: vec![call("c2", "git config --local --list | grep remote"), call("c3", "git remote -v")],
+        });
+        let s = screen(&a);
+        assert!(s.contains("LOOP?"), "{s}");
+        assert!(s.contains("the model repeated the same commands 3 times:"), "{s}");
+        assert!(s.contains("$ git remote -v"), "{s}");
+        assert!(s.contains("keep going") && s.contains("stop") && s.contains("tell it"), "{s}");
+        assert!(!s.contains("allow this one"), "approval options not shown");
+    }
+
+    /// Is the title of a popup drawn un-dimmed? The help screen blurs what is under it
+    /// (blur drops BOLD), so a popup drawn under help has no bold title.
+    fn title_is_bold(a: &App, needle: &str) -> bool {
+        let mut t = Terminal::new(TestBackend::new(100, 60)).unwrap();
+        t.draw(|f| super::draw(f, a)).unwrap();
+        let buf = t.backend().buffer();
+        for y in 0..buf.area.height {
+            let row: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
+            if let Some(col) = row.find(needle) {
+                let x = row[..col].chars().count() as u16;
+                return buf[(x, y)].modifier.contains(ratatui::style::Modifier::BOLD);
+            }
+        }
+        panic!("{needle} not drawn");
+    }
+
+    #[test]
+    fn help_screen_does_not_dim_the_loop_or_approval_popup() {
+        let mut a = app();
+        let call = ToolCall { id: "c1".into(), name: "shell".into(), args: json!({"cmd": "ls"}) };
+        a.help_open = true;
+        a.convo.loop_ask = Some(crate::convo::LoopAsk { held: call.clone(), cycle: vec![call.clone()] });
+        assert!(title_is_bold(&a, "LOOP?"), "loop popup is under the help screen");
+        a.convo.loop_ask = None;
+        a.convo.approval = Some(crate::convo::Approval::new(call, None, false, &a.tool_ctx));
+        assert!(title_is_bold(&a, "⚙ shell"), "approval popup is under the help screen");
     }
 
     /// One shell call answered with `lines` lines of output.

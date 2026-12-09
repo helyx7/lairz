@@ -1,5 +1,5 @@
 # MAP — LairZ
-Updated: 2026-12-09 (v1.19.1.0: memory off/ask/auto, chat line cache, toast queue)
+Updated: 2026-12-09 (v1.19.2.0: loop check with LOOP? popup; memory off/ask/auto, chat line cache, toast queue)
 
 ## What it is
 Rust + ratatui TUI to chat with local llama.cpp models, start/stop their systemd user servers, and show GPU/usage stats. Binary `lairz` (was Zoko57).
@@ -18,7 +18,7 @@ Rust + ratatui TUI to chat with local llama.cpp models, start/stop their systemd
 - `src/setup.rs` — setup wizard (FirstRun/New modes), profile manager, alias install
 - `src/stream.rs` — background SSE worker, `Ev` events (tokens, reasoning, usage, speed); `spawn` (600 s) → `spawn_with_timeout(url, body, read_timeout)`; EOF without `[DONE]` is an error
 - `src/chat.rs` — older plain-terminal HTTP chat loop + themed header
-- `src/convo.rs` — agent loop state: message queue, grants (1/2/3 scopes), bad-call counter, pending approval, running tool
+- `src/convo.rs` — agent loop state: message queue, grants (1/2/3 scopes), bad-call counter, pending approval, running tool, loop check (`call_key`, `loop_period` / `is_loop`, `LoopAsk`, `LOOP_OPTIONS`); the popups' shared pieces are `draw_choice_popup` (ui.rs) and `note_key` (main.rs), used by the approval and LOOP? popups
 - `src/tools/mod.rs` — tool registry: names, JSON schemas, dispatch to runners; `diff_lines` (unified diff for the approval popup)
 - `src/tools/exec.rs` — `shell` (uses config `shell`), `read`, `write`, `edit`, `todo`
 - `src/tools/search.rs` — `ls`, `glob`, `grep`

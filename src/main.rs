@@ -436,13 +436,40 @@ fn handle_paste(app: &mut App, text: &str) {
         .chars()
         .map(|c| if c == '\n' || c == '\r' || c == '\t' { ' ' } else { c })
         .collect();
-    if app.convo.approval.is_some() {
+    if app.convo.approval.is_some() || app.convo.loop_ask.is_some() {
         if let Some(note) = app.approval_ui.tell.as_mut() {
             note.push_str(&clean);
         }
         return;
     }
     app.insert_str(&clean);
+}
+
+/// What a key did in the note line of a choice popup.
+enum NoteKey {
+    /// ⏎: the note, trimmed
+    Send(String),
+    /// esc: close the note line
+    Back,
+    /// typing or editing: only the text changed
+    Typing,
+}
+
+/// The note line of a choice popup (approval, LOOP?): type, backspace, ⏎ sends, esc closes.
+fn note_key(text: &mut String, k: KeyEvent) -> NoteKey {
+    match k.code {
+        KeyCode::Enter => NoteKey::Send(text.trim().to_string()),
+        KeyCode::Esc => NoteKey::Back,
+        KeyCode::Backspace => {
+            text.pop();
+            NoteKey::Typing
+        }
+        KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => {
+            text.push(c);
+            NoteKey::Typing
+        }
+        _ => NoteKey::Typing,
+    }
 }
 
 /// Approval popup: 1-4 choose, ↑↓ + ⏎ pick, PgUp/PgDn scroll the body, esc = no.
@@ -452,18 +479,13 @@ fn handle_approval_key(app: &mut App, k: KeyEvent) {
     let Some(always) = app.convo.approval.as_ref().map(|a| a.always) else { return };
     let opts = shown_options(always);
     if let Some(text) = app.approval_ui.tell.as_mut() {
-        match k.code {
-            KeyCode::Enter => {
-                let note = text.trim().to_string();
+        match note_key(text, k) {
+            NoteKey::Send(note) => {
                 let choice = if note.is_empty() { Choice::Deny } else { Choice::Tell(note) };
                 app.answer_approval(choice);
             }
-            KeyCode::Esc => app.approval_ui.tell = None,
-            KeyCode::Backspace => {
-                text.pop();
-            }
-            KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => text.push(c),
-            _ => {}
+            NoteKey::Back => app.approval_ui.tell = None,
+            NoteKey::Typing => {}
         }
         return;
     }
@@ -483,6 +505,46 @@ fn handle_approval_key(app: &mut App, k: KeyEvent) {
     }
 }
 
+/// Loop popup: 1 keep going, 2 stop, 3 tell it (then type the note, ⏎ sends).
+/// ↑↓ + ⏎ pick, PgUp/PgDn scroll the calls, esc stops (or closes the note line).
+fn handle_loop_key(app: &mut App, k: KeyEvent) {
+    use convo::{LoopChoice, LOOP_OPTIONS};
+    if let Some(text) = app.approval_ui.tell.as_mut() {
+        match note_key(text, k) {
+            // an empty note sends nothing: the popup stays open
+            NoteKey::Send(note) if !note.is_empty() => app.answer_loop(LoopChoice::Tell(note)),
+            NoteKey::Send(_) | NoteKey::Typing => {}
+            NoteKey::Back => app.approval_ui.tell = None,
+        }
+        return;
+    }
+    let ui = &mut app.approval_ui;
+    let last = LOOP_OPTIONS.len() - 1;
+    match k.code {
+        KeyCode::Esc => app.answer_loop(LoopChoice::Stop),
+        KeyCode::Up => ui.sel = ui.sel.saturating_sub(1),
+        KeyCode::Down => ui.sel = (ui.sel + 1).min(last),
+        KeyCode::PageUp => ui.scroll = ui.scroll.saturating_sub(5),
+        KeyCode::PageDown => ui.scroll = (ui.scroll + 5).min(ui.max_scroll.get()),
+        KeyCode::Enter => {
+            let key = LOOP_OPTIONS[ui.sel.min(last)].0;
+            loop_pick(app, key);
+        }
+        KeyCode::Char(c) if LOOP_OPTIONS.iter().any(|(k, _)| *k == c) => loop_pick(app, c),
+        _ => {}
+    }
+}
+
+/// Act on a loop option by its key.
+fn loop_pick(app: &mut App, key: char) {
+    use convo::LoopChoice;
+    match key {
+        '1' => app.answer_loop(LoopChoice::Keep),
+        '2' => app.answer_loop(LoopChoice::Stop),
+        _ => app.approval_ui.tell = Some(String::new()),
+    }
+}
+
 /// Act on an approval option by its key.
 fn approval_pick(app: &mut App, key: char) {
     use convo::Choice;
@@ -499,6 +561,11 @@ fn handle_key(app: &mut App, k: KeyEvent) {
     // approval question over the chat: it takes every key until answered
     if app.convo.approval.is_some() {
         handle_approval_key(app, k);
+        return;
+    }
+    // loop popup: the held call waits for the answer
+    if app.convo.loop_ask.is_some() {
+        handle_loop_key(app, k);
         return;
     }
     // forget popup: y = forget, esc = keep
@@ -1006,6 +1073,43 @@ mod tests {
 
     fn press(a: &mut App, c: KeyCode) {
         handle_key(a, KeyEvent::new(c, KeyModifiers::NONE));
+    }
+
+    fn loop_asking(a: &mut App) {
+        let call = ToolCall { id: "c9".into(), name: "shell".into(), args: json!({"cmd": "git remote -v"}) };
+        a.convo.loop_ask = Some(crate::convo::LoopAsk { held: call.clone(), cycle: vec![call] });
+    }
+
+    #[test]
+    fn loop_popup_keys() {
+        // 1 keeps going: the popup closes, the call is no longer held
+        let mut a = app();
+        loop_asking(&mut a);
+        press(&mut a, KeyCode::Char('1'));
+        assert!(a.convo.loop_ask.is_none(), "keep going closes the popup");
+        // 2 stops
+        let mut a = app();
+        loop_asking(&mut a);
+        press(&mut a, KeyCode::Char('2'));
+        assert!(a.convo.loop_ask.is_none());
+        assert!(!a.busy(), "stop ends the task");
+        // esc stops
+        let mut a = app();
+        loop_asking(&mut a);
+        press(&mut a, KeyCode::Esc);
+        assert!(a.convo.loop_ask.is_none());
+        // 3 opens the note line: typing, then enter sends it; an empty note does nothing
+        let mut a = app();
+        loop_asking(&mut a);
+        press(&mut a, KeyCode::Char('3'));
+        assert_eq!(a.approval_ui.tell.as_deref(), Some(""));
+        press(&mut a, KeyCode::Enter);
+        assert!(a.convo.loop_ask.is_some(), "empty note: still asking");
+        press(&mut a, KeyCode::Char('o'));
+        press(&mut a, KeyCode::Char('k'));
+        assert_eq!(a.approval_ui.tell.as_deref(), Some("ok"));
+        press(&mut a, KeyCode::Enter);
+        assert!(a.convo.loop_ask.is_none(), "note sent");
     }
 
     #[test]

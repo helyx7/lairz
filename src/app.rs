@@ -1124,6 +1124,7 @@ impl App {
             }
             "/clear" => {
                 self.msgs.clear();
+                self.convo.history.clear(); // the loop check starts over
                 self.memory_off_noted = false;
                 self.secrets_seen.clear();
                 self.msgs.push(Msg::new(Role::System, String::new()));
@@ -1900,11 +1901,11 @@ impl App {
     /// One popup at a time: a tool approval first, then FORGET?, then REMEMBER?.
     /// The question that is not on top waits.
     pub fn forget_on_top(&self) -> bool {
-        self.forget_ask.is_some() && self.convo.approval.is_none()
+        self.forget_ask.is_some() && self.convo.approval.is_none() && self.convo.loop_ask.is_none()
     }
 
     pub fn remember_on_top(&self) -> bool {
-        self.remember_ask.is_some() && self.convo.approval.is_none() && self.forget_ask.is_none()
+        self.remember_ask.is_some() && self.convo.approval.is_none() && self.convo.loop_ask.is_none() && self.forget_ask.is_none()
     }
 
     /// "remember?" popup answer: y = save the listed facts, n / esc = skip them.
@@ -2515,6 +2516,15 @@ mod tests {
         let mut a = App::bare(Config::default(), vec![m], vec![("".into(), false)]);
         a.enter_chat(0);
         a
+    }
+
+    #[test]
+    fn clear_resets_the_loop_history() {
+        let mut a = app();
+        let call = crate::tools::ToolCall { id: "c1".into(), name: "shell".into(), args: serde_json::json!({"cmd": "ls"}) };
+        a.convo.history.push(crate::convo::Ran { key: "k".into(), call });
+        a.chat_command("/clear");
+        assert!(a.convo.history.is_empty(), "/clear resets the loop check");
     }
 
     #[test]
