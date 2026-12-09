@@ -1,5 +1,5 @@
 # MAP — LairZ
-Updated: 2026-12-09 (v1.18.0.0: tools, agent loop, permission modes)
+Updated: 2026-12-09 (v1.19.0.0: secret masking, diff view)
 
 ## What it is
 Rust + ratatui TUI to chat with local llama.cpp models, start/stop their systemd user servers, and show GPU/usage stats. Binary `lairz` (was Zoko57).
@@ -19,11 +19,12 @@ Rust + ratatui TUI to chat with local llama.cpp models, start/stop their systemd
 - `src/stream.rs` — background SSE worker, `Ev` events (tokens, reasoning, usage, speed)
 - `src/chat.rs` — older plain-terminal HTTP chat loop + themed header
 - `src/convo.rs` — agent loop state: message queue, grants (1/2/3 scopes), bad-call counter, pending approval, running tool
-- `src/tools/mod.rs` — tool registry: names, JSON schemas, dispatch to runners
+- `src/tools/mod.rs` — tool registry: names, JSON schemas, dispatch to runners; `diff_lines` (unified diff for the approval popup)
 - `src/tools/exec.rs` — `shell` (uses config `shell`), `read`, `write`, `edit`, `todo`
 - `src/tools/search.rs` — `ls`, `glob`, `grep`
 - `src/tools/web.rs` — `web_fetch`
 - `src/tools/guard.rs` — permission check per mode + always-ask list (`always_ask` in config)
+- `src/tools/secrets.rs` — secret masking for the chat view (`mask`, display only) + refusal of `web_fetch` URLs containing a seen secret
 - `src/tools/parse.rs` — streamed tool-call parsing and repair of broken JSON arguments
 - `src/tools/fake.rs` — fake llama-server (SSE) for tests + `lairz fake-server` debug subcommand
 - `src/backend.rs` — builds the command to launch a model (llama.cpp / python / vllm)

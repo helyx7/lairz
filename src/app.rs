@@ -237,6 +237,8 @@ pub struct App {
     pub tool_ctx: crate::tools::ToolCtx,
     /// the agent loop: queued calls, approval, running tool, grants
     pub convo: crate::convo::Convo,
+    /// secrets seen in tool results this chat (web_fetch refuses URLs with them)
+    pub secrets_seen: Vec<String>,
     /// popup state of the approval question
     pub approval_ui: crate::convo::ApprovalUi,
     /// centered picker over the chat (/model, /effort, /profile, /export)
@@ -783,6 +785,7 @@ impl App {
             mode,
             tool_ctx,
             convo: Default::default(),
+            secrets_seen: Vec::new(),
             approval_ui: Default::default(),
             picker: None,
             show_thinking: false,
@@ -836,6 +839,7 @@ impl App {
     pub fn enter_chat(&mut self, idx: usize) {
         self.chat_model = idx;
         self.msgs.clear();
+        self.secrets_seen.clear();
         self.input.clear();
         self.streaming = false;
         self.rx = None;
@@ -1091,6 +1095,7 @@ impl App {
             }
             "/clear" => {
                 self.msgs.clear();
+                self.secrets_seen.clear();
                 self.msgs.push(Msg::new(Role::System, String::new()));
                 self.scroll_top = None;
                 self.sel = None;
