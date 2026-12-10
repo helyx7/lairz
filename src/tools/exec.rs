@@ -187,15 +187,17 @@ pub fn edit(a: &Value, ctx: &mut ToolCtx) -> ToolOut {
         Ok(t) => t,
         Err(e) => return ToolOut::err(format!("{}: {e}", path.display())),
     };
-    let n = text.matches(old).count();
-    if n != 1 {
-        return ToolOut::err(format!("`old` found {n} times in {} (must be exactly once)", path.display()));
-    }
-    match crate::paths::write_atomic(&path, text.replacen(old, new, 1).as_bytes()) {
+    // exact first; else a forgiving match that must still find ONE place
+    let found = match super::fuzzy::find(&text, old) {
+        Ok(f) => f,
+        Err(e) => return ToolOut::err(format!("{e} in {}", path.display())),
+    };
+    match crate::paths::write_atomic(&path, super::fuzzy::apply(&text, &found, new).as_bytes()) {
         Ok(()) => {
             ctx.read_files.insert(path.clone());
             ctx.ai_written.insert(path.clone());
-            ToolOut::ok(format!("edited {}", path.display()))
+            let how = if found.how == "exact" { String::new() } else { format!(" (matched ignoring {})", found.how) };
+            ToolOut::ok(format!("edited {}{how}", path.display()))
         }
         Err(e) => ToolOut::err(format!("{}: {e}", path.display())),
     }
@@ -348,7 +350,7 @@ pub(crate) mod tests {
         let f = c.cwd.join("e.txt");
         std::fs::write(&f, "x y x").unwrap();
         let zero = edit(&json!({"path": "e.txt", "old": "zzz", "new": "q"}), &mut c);
-        assert!(!zero.ok && zero.text.contains("found 0 times"), "{}", zero.text);
+        assert!(!zero.ok && zero.text.contains("`old` not found"), "{}", zero.text);
         let two = edit(&json!({"path": "e.txt", "old": "x", "new": "q"}), &mut c);
         assert!(!two.ok && two.text.contains("found 2 times"), "{}", two.text);
         let one = edit(&json!({"path": "e.txt", "old": "y", "new": "Y"}), &mut c);
