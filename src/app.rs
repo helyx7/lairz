@@ -285,6 +285,10 @@ pub struct App {
     pub last_tps: Option<f64>,
     /// prompt processing speed of the last answer (tokens/s)
     pub last_pp: Option<f64>,
+    /// memory note taken at the chat's first request and kept for the whole
+    /// chat, so the system message (the start of the prompt) never changes
+    /// and llama-server can reuse its prompt cache. None = not taken yet.
+    pub mem_note: Option<String>,
     /// the chat's server is still loading
     pub loading: Option<Loading>,
     /// a message waits for the server to be ready
@@ -503,7 +507,7 @@ pub fn add_reasoning(body: &mut serde_json::Value, c: &Config) {
 const SKILL_NOTE: &str = "You can load a skill with the `skill` tool and ask the user a multiple-choice question with `ask_user`.";
 
 /// System note sent with every request made in plan mode.
-pub const PLAN_NOTE: &str = "You are in PLAN mode. Think the request through, then answer with a clear, \
+pub const PLAN_NOTE: &str = "PLAN mode for this message: read-only tools only. Think the request through, then answer with a clear, \
 numbered, step-by-step plan: the goal, the steps, the choices to make and the risks. Do not write the \
 final code or the full final answer yet; the user will switch to build mode to carry the plan out.";
 
@@ -752,6 +756,7 @@ impl App {
         }
         self.chat_model = 0;
         self.msgs.clear();
+        self.mem_note = None;
         self.refresh_running();
         match prof_err {
             Some(e) => self.toast(format!("✗ {e} (not saved)")),
@@ -864,6 +869,7 @@ impl App {
             usage_now: None,
             last_tps: None,
             last_pp: None,
+            mem_note: None,
             loading: None,
             send_when_ready: false,
             last_ctx: None,
@@ -921,6 +927,7 @@ impl App {
         self.scroll_top = None;
         self.last_tps = None;
         self.last_pp = None;
+        self.mem_note = None;
         self.last_ctx = None;
         self.ctx_size = None;
         self.last_usage = None;
@@ -1013,12 +1020,23 @@ impl App {
     }
 
     fn start_stream(&mut self) {
+        if self.memory_mode() != "off" && self.mem_note.is_none() {
+            self.mem_note = Some(self.memory_note());
+        }
         let (body, chars) = self.build_request();
         self.req_chars = chars;
         let port = self.models[self.chat_model].port;
         let url = format!("http://127.0.0.1:{port}/v1/chat/completions");
         self.rx = Some(stream::spawn(url, body.to_string()));
         self.streaming = true;
+    }
+
+    /// The memory note from the memory files as they are now.
+    fn memory_note(&self) -> String {
+        crate::memory::system_note(
+            &crate::memory::load(&crate::memory::global_path()),
+            &crate::memory::load(&crate::memory::profile_path(&self.cfg.profile)),
+        )
     }
 
     /// The request body the next answer is asked with.
@@ -1035,11 +1053,9 @@ impl App {
         // second one, so memory, skill and plan note are joined
         // memory off: no facts and no word about memory in the system message
         let mut sys = Vec::new();
+        // the note taken at the chat's start (facts saved since are in the chat itself)
         if self.memory_mode() != "off" {
-            sys.push(crate::memory::system_note(
-                &crate::memory::load(&crate::memory::global_path()),
-                &crate::memory::load(&crate::memory::profile_path(&self.cfg.profile)),
-            ));
+            sys.push(self.mem_note.clone().unwrap_or_else(|| self.memory_note()));
         }
         // the shared brain pointer: its own rule, not the memory setting
         if let Some(n) = self.mcp.brain_note() {
@@ -1055,9 +1071,6 @@ impl App {
         // `skill` is offered only with an auto skill; the line goes with it
         if tools.as_ref().and_then(|t| t.as_array()).is_some_and(|a| a.iter().any(|t| t["function"]["name"] == "skill")) {
             sys.push(SKILL_NOTE.to_string());
-        }
-        if self.mode == ChatMode::Plan {
-            sys.push(PLAN_NOTE.to_string());
         }
         // one system message, and only when it has something in it
         if !sys.is_empty() {
@@ -1087,12 +1100,15 @@ impl App {
                 continue;
             }
             let role = if m.role == Role::User { "user" } else { "assistant" };
+            // plan mode rides on the message it was sent with, not on the system
+            // message: switching modes then leaves the cached prompt start alone
+            let text = if m.role == Role::User && m.plan { format!("{}\n\n[{PLAN_NOTE}]", m.text) } else { m.text.clone() };
             match &m.image {
                 Some(url) => arr.push(serde_json::json!({"role": role, "content": [
-                    {"type": "text", "text": m.text},
+                    {"type": "text", "text": text},
                     {"type": "image_url", "image_url": {"url": url}},
                 ]})),
-                None => arr.push(serde_json::json!({"role": role, "content": m.text})),
+                None => arr.push(serde_json::json!({"role": role, "content": text})),
             }
         }
         let chars = |c: &serde_json::Value| c.as_str().or_else(|| c[0]["text"].as_str()).map_or(0, |c| c.chars().count());
@@ -1106,6 +1122,11 @@ impl App {
             "temperature": self.cfg.temp,
         });
         add_reasoning(&mut body, &self.cfg);
+        if model.backend == crate::model::Backend::LlamaCpp {
+            // reuse the KV cache of the common prompt start (llama-server's
+            // default, sent anyway so a server started with it off still reuses)
+            body["cache_prompt"] = serde_json::json!(true);
+        }
         if let Some(tools) = tools {
             body["tools"] = tools;
         }
@@ -1185,6 +1206,7 @@ impl App {
             }
             "/clear" => {
                 self.msgs.clear();
+                self.mem_note = None;
                 self.convo.history.clear(); // the loop check starts over
                 self.memory_off_noted = false;
                 self.secrets_seen.clear();
@@ -2748,6 +2770,57 @@ mod tests {
         let mut a = App::bare(Config::default(), vec![m], vec![("".into(), false)]);
         a.enter_chat(0);
         a
+    }
+
+    /// The system message and tool list of the next request.
+    fn prompt_start(a: &App) -> (serde_json::Value, serde_json::Value) {
+        let b: serde_json::Value = serde_json::from_str(&a.request_body()).unwrap();
+        let first = b["messages"][0].clone();
+        assert_eq!(first["role"], "system");
+        (first, b["tools"].clone())
+    }
+
+    #[test]
+    fn prompt_start_survives_mode_switch_and_memory_saves() {
+        let mut a = app();
+        a.cfg.memory = "auto".into();
+        a.mode = ChatMode::Ask;
+        a.input = "hi".into();
+        a.send(); // takes the memory note for this chat
+        a.stop_stream();
+        let before = prompt_start(&a);
+        a.mode = ChatMode::Plan;
+        assert_eq!(prompt_start(&a), before, "mode switch keeps the cached prompt start");
+        crate::memory::add(&crate::memory::global_path(), "the user likes short answers");
+        assert_eq!(prompt_start(&a), before, "a fact saved mid-chat waits for the next chat");
+        a.chat_command("/clear");
+        a.input = "again".into();
+        a.send();
+        a.stop_stream();
+        assert!(prompt_start(&a).0["content"].as_str().unwrap().contains("short answers"), "a new chat sees it");
+    }
+
+    #[test]
+    fn plan_note_rides_on_plan_messages_only() {
+        let mut a = app();
+        a.mode = ChatMode::Plan;
+        a.input = "how?".into();
+        a.send();
+        a.stop_stream();
+        a.mode = ChatMode::Ask;
+        a.input = "go".into();
+        a.send();
+        a.stop_stream();
+        let b: serde_json::Value = serde_json::from_str(&a.request_body()).unwrap();
+        let users: Vec<&str> = b["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "user").map(|m| m["content"].as_str().unwrap()).collect();
+        assert_eq!(users.len(), 2);
+        assert!(users[0].starts_with("how?") && users[0].contains(PLAN_NOTE));
+        assert_eq!(users[1], "go");
+        assert!(!b["messages"][0]["content"].as_str().unwrap_or("").contains("PLAN mode"));
+        assert_eq!(b["cache_prompt"], true);
+        a.models[0].backend = Backend::Vllm;
+        let b: serde_json::Value = serde_json::from_str(&a.request_body()).unwrap();
+        assert!(b.get("cache_prompt").is_none(), "only llama-server gets the field");
     }
 
     #[test]
