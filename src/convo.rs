@@ -302,9 +302,35 @@ impl App {
             self.end_loop(); // final answer: the task is over
             return;
         }
+        self.repair_args();
         self.convo.round = true;
         self.convo.bad_calls = 0; // parsed calls: the model is on track again
         self.step();
+    }
+
+    /// Fix argument types the model got wrong ("42" for 42, "true" for true,
+    /// a JSON text for a list) from each tool's schema, in the queue and in
+    /// the stored answer, so the history shows what really ran.
+    fn repair_args(&mut self) {
+        let schemas = schemas_for(self);
+        let mut fixed: Vec<(String, Value)> = Vec::new();
+        for c in self.convo.queue.iter_mut() {
+            if let Some(p) = tools::coerce::params_of(&schemas, &c.name) {
+                if !tools::coerce::repair(&mut c.args, p).is_empty() {
+                    fixed.push((c.id.clone(), c.args.clone()));
+                }
+            }
+        }
+        if fixed.is_empty() {
+            return;
+        }
+        if let Some(last) = self.msgs.iter_mut().rev().find(|m| m.role == Role::Assistant) {
+            for c in last.calls.iter_mut() {
+                if let Some((_, a)) = fixed.iter().find(|(id, _)| *id == c.id) {
+                    c.args = a.clone();
+                }
+            }
+        }
     }
 
     /// Move the loop on: run queued calls one by one, wait while a tool runs
@@ -716,6 +742,23 @@ mod tests {
         let last: &Msg = a.msgs.last().unwrap();
         assert_eq!(last.role, Role::System);
         assert_eq!(last.text, "tool calls kept failing, stopped");
+    }
+
+    #[test]
+    fn wrong_argument_types_are_fixed_before_the_call_runs() {
+        let dir = temp("coerce");
+        std::fs::write(dir.join("f.txt"), "a\nb\nc\nd\n").unwrap();
+        let mut a = app();
+        fresh(&mut a, &dir, ChatMode::Full);
+        answer(&mut a, vec![Ev::ToolCalls(vec![call("c1", "read", json!({"path": "f.txt", "offset": "2", "limit": "2"}))]), Ev::Done]);
+        wait_tools(&mut a);
+        let res = a.msgs.iter().find(|m| m.role == Role::Tool).expect("tool result");
+        assert_eq!(res.text, "2\tb\n3\tc\n", "read ran with offset 2, limit 2");
+        assert_eq!(a.convo.bad_calls, 0);
+        let body: Value = serde_json::from_str(&a.request_body()).unwrap();
+        let asst = body["messages"].as_array().unwrap().iter().find(|m| m["tool_calls"].is_array()).unwrap();
+        let sent: Value = serde_json::from_str(asst["tool_calls"][0]["function"]["arguments"].as_str().unwrap()).unwrap();
+        assert_eq!(sent, json!({"path": "f.txt", "offset": 2, "limit": 2}), "history holds the fixed arguments");
     }
 
     #[test]
@@ -1356,7 +1399,7 @@ mod tests {
             json!({"options": ["a", "b"]}),
             json!({"question": "q", "options": ["only"]}),
             json!({"question": "q", "options": ["a", "b", "c", "d", "e"]}),
-            json!({"question": "q", "options": ["a", 2]}),
+            json!({"question": "q", "options": ["a", {"x": 1}]}),
             json!({"question": "q", "options": ["a", "  "]}),
         ] {
             let mut a = app();
