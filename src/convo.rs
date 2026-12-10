@@ -1521,7 +1521,7 @@ mod tests {
         let mut a = app();
         fresh(&mut a, &dir, ChatMode::Ask);
         let q = json!({"question": "Which?", "options": ["red", "blue"]});
-        answer(&mut a, vec![Ev::ToolCalls(vec![call("c1", "shell", json!({"cmd": "true"})), call("u1", "ask_user", q.clone())]), Ev::Done]);
+        answer(&mut a, vec![Ev::ToolCalls(vec![call("c1", "shell", json!({"cmd": "mkdir lairz-x"})), call("u1", "ask_user", q.clone())]), Ev::Done]);
         assert!(a.convo.approval.is_some() && a.convo.user_ask.is_none());
         a.answer_approval(crate::convo::Choice::Deny);
         assert!(a.convo.approval.is_none() && a.convo.user_ask.is_some());

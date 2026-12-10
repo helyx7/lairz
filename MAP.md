@@ -1,5 +1,5 @@
 # MAP — LairZ
-Updated: 2026-12-09 (v1.23.0.0: Skills page, `skill` and `ask_user` tools)
+Updated: 2026-12-10 (v1.24.0.0: Markdown answers, agent note, look-only shell, old tool results shrunk)
 
 ## What it is
 Rust + ratatui TUI to chat with local llama.cpp models, start/stop their systemd user servers, and show GPU/usage stats. Binary `lairz` (was Zoko57).
@@ -14,6 +14,7 @@ Rust + ratatui TUI to chat with local llama.cpp models, start/stop their systemd
 ## Layout
 - `src/main.rs` — entry, CLI (`update|setup|version`), event loop `run`, key handling `handle_key` / `handle_chat_key`, `run_backend`; `lairz update` → `build_release` (`--locked`, one retry without it)
 - `src/app.rs` — `App` state, `Screen` enum, slash `Command` list (~l.437), `send()` builds the chat request + system notes (~l.694), `PLAN_NOTE`, memory popup `plan_stops`; memory mode gate (`memory` off|ask|auto, REMEMBER?/FORGET? popups); toast queue `App.toast_queue` (`queue_toast` / `expire_toast`, one toast at a time)
+- `src/markdown.rs` — Markdown → styled lines for assistant answers (headings, lists, quotes, code fences, tables, inline bold/italic/code/strike/links); `Palette` from `md_palette` in ui.rs
 - `src/ui.rs` — all drawing (`draw`, menu, settings, stats, usage calendar, chat view); chat line cache `ChatCache` (keyed by `message_key`; `draw_chat_with(cached=false)` is the uncached reference path, used by the cell-for-cell tests)
 - `src/setup.rs` — setup wizard (FirstRun/New modes), profile manager, alias install
 - `src/stream.rs` — background SSE worker, `Ev` events (tokens, reasoning, usage, speed); `spawn` (600 s) → `spawn_with_timeout(url, body, read_timeout)`; EOF without `[DONE]` is an error
@@ -23,7 +24,7 @@ Rust + ratatui TUI to chat with local llama.cpp models, start/stop their systemd
 - `src/tools/exec.rs` — `shell` (uses config `shell`), `read`, `write`, `edit`, `todo`
 - `src/tools/search.rs` — `ls`, `glob`, `grep`
 - `src/tools/web.rs` — `web_fetch`
-- `src/tools/guard.rs` — permission check per mode + always-ask list (`always_ask` in config); `check_mcp` + `mcp_grant_key` for MCP tools (read / write / always_ask classes, free_write path rule)
+- `src/tools/guard.rs` — permission check per mode + always-ask list (`always_ask` in config); `read_only_shell` (look-only commands like ls/cat/git status run in ask + auto); `check_mcp` + `mcp_grant_key` for MCP tools (read / write / always_ask classes, free_write path rule)
 - `src/mcp/mod.rs` — `mcp.toml` parsing (`ServerCfg`, `load`), tool names `mcp__<server>__<tool>`, `classify` / `Rule`, path rule (`free_write`, `path_args`), `Manager` (per-server Starting|Ready|Error|Disabled; `start_all`, `restart`, `rows` for `/mcp`, `brain_note` for the system message, `shutdown`; process groups killed on exit)
 - `src/mcp/client.rs` — one stdio MCP server process: JSON-RPC lines, initialize + tools/list (paged), `call` with timeout and cancel; skips non-JSON lines; process group per server
 - `src/mcp/fake.rs` — fake MCP server (test knobs in its header); `lairz fake-mcp <script>` debug subcommand
@@ -61,7 +62,8 @@ Rust + ratatui TUI to chat with local llama.cpp models, start/stop their systemd
 - permission rule (what asks in which mode) → `src/tools/guard.rs`
 - agent loop behaviour (queueing, retries, bad calls, when a turn ends) → `src/convo.rs`
 - approval popup (look) → `src/ui.rs`; its keys (1-4, esc) → `src/main.rs`
-- what is sent to the model (system notes, memory, skill, image) → `App::send` in `src/app.rs`
+- what is sent to the model (system notes, memory, skill, image) → `App::send` / `build_request` in `src/app.rs` (`AGENT_NOTE` when tools are on; `trim_old_results` shrinks old tool results to fit `ctx_size`)
+- how answers look (Markdown) → `src/markdown.rs`
 - keys on menu/settings/stats → `handle_key` in `src/main.rs`
 - a screen's look → `src/ui.rs` (detail panel beside the list on wide windows, under it on tall narrow ones: `panel_layout` + `draw_side` / `draw_below`; menus: `draw_menu` / `menu_detail`, `draw_settings` + `setting_help`; profiles: `profile_detail` in `src/setup.rs`; long lines: `fit_line`, keys: `keys_lines`)
 - new setting → `src/config.rs` (or `Settings` in `src/profile.rs`) + `setting_rows` in `src/ui.rs` + `settings_adjust` in `src/app.rs` (same order)

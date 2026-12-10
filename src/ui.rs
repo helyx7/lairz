@@ -2982,6 +2982,18 @@ fn secs(ms: u128) -> String {
 
 /// An assistant message: thinking (live preview → collapsed line, or the
 /// full text with Ctrl-O), the answer, and the spinner while it streams.
+/// Theme colors for Markdown answers.
+fn md_palette() -> crate::markdown::Palette {
+    crate::markdown::Palette {
+        fg: FG,
+        strong: WHITE,
+        accent: th().accent,
+        dim: Color::Rgb(128, 128, 128),
+        rule: th().rule,
+        code: Color::Rgb(206, 186, 140),
+    }
+}
+
 fn assistant_lines(app: &App, msg: &crate::app::Msg, live: bool, w: usize) -> Vec<Line<'static>> {
     let mut out: Vec<Line<'static>> = Vec::new();
     let think_style = Style::default().fg(Color::Rgb(128, 128, 128)).add_modifier(Modifier::ITALIC);
@@ -3025,9 +3037,7 @@ fn assistant_lines(app: &App, msg: &crate::app::Msg, live: bool, w: usize) -> Ve
     // hide memory tags (finished ones and one still being typed)
     let shown = secrets::shown(&if live { crate::memory::visible(&msg.text) } else { msg.text.clone() });
     if !shown.is_empty() {
-        for l in wrap(&shown, w) {
-            out.push(Line::from(Span::styled(l, Style::default().fg(FG))));
-        }
+        out.extend(crate::markdown::render(shown.trim_end(), w, &md_palette()));
     }
     if live && !thinking_now {
         // waiting for the first token, or writing the answer

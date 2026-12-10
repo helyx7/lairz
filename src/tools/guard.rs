@@ -69,7 +69,7 @@ fn mcp_paths_inside(args: &serde_json::Value, rule: &Rule) -> bool {
 }
 
 /// Permission for an MCP tool. Plan: read tools only. Always: always asks (never
-/// granted). Read: runs. Write: runs in full, and in auto when its paths are inside
+/// granted). Read: runs. Write: runs in full, and in ask/auto when its paths are inside
 /// `free_write`; otherwise asks. Unlisted tools never get the path exemption.
 pub fn check_mcp(call: &ToolCall, mode: ChatMode, grants: &[Grant], rule: &Rule) -> Verdict {
     if mode == ChatMode::Plan && rule.class != Class::Read {
@@ -86,7 +86,7 @@ pub fn check_mcp(call: &ToolCall, mode: ChatMode, grants: &[Grant], rule: &Rule)
             let inside = rule.class == Class::Write && mcp_paths_inside(&call.args, rule);
             match mode {
                 ChatMode::Full => Verdict::Run,
-                ChatMode::AutoEdit if inside => Verdict::Run,
+                ChatMode::AutoEdit | ChatMode::Ask if inside => Verdict::Run,
                 _ => Verdict::Ask,
             }
         }
@@ -112,8 +112,61 @@ pub fn check(call: &ToolCall, mode: ChatMode, ctx: &ToolCtx, grants: &[Grant], e
     }
     match (mode, k) {
         (ChatMode::Full, _) | (ChatMode::AutoEdit, Kind::Edit) => Verdict::Run,
+        // look-only shell commands (ls, cat, git status…) never ask
+        (ChatMode::Ask | ChatMode::AutoEdit, Kind::Exec) if read_only_shell(call.args["cmd"].as_str().unwrap_or(""), ctx) => Verdict::Run,
         _ => Verdict::Ask,
     }
+}
+
+/// Commands that only look (no flags needed to be safe).
+const LOOK: &[&str] = &[
+    "cd", "ls", "cat", "head", "tail", "wc", "pwd", "which", "whereis", "file", "stat", "du", "df", "free", "uname",
+    "uptime", "whoami", "id", "lsblk", "lscpu", "lsusb", "lspci", "nvidia-smi", "ps", "realpath", "basename",
+    "dirname", "uniq", "cut", "tr", "diff", "jq", "rg", "grep", "echo", "printf", "true", "nproc",
+];
+
+/// True when every command of `cmd` only reads: a known look-only command,
+/// no redirect, no substitution, no variable assignment, no flag that runs or
+/// writes something. Anything unclear is not read-only (it asks as before).
+pub fn read_only_shell(cmd: &str, ctx: &ToolCtx) -> bool {
+    let fish = ctx.shell.file_name().is_some_and(|n| n == "fish");
+    let Some((parts, subst)) = scan(cmd, fish) else { return false };
+    if subst || parts.is_empty() {
+        return false;
+    }
+    parts.iter().all(|part| {
+        if part.contains(|c: char| "<>(){}`$".contains(c)) {
+            return false;
+        }
+        let Some(w) = words(part) else { return false };
+        let Some(first) = w.first() else { return false };
+        if is_assign(first) || first.contains('/') {
+            return false;
+        }
+        let rest = &w[1..];
+        let any = |f: &dyn Fn(&str) -> bool| rest.iter().any(|a| f(a));
+        match first.as_str() {
+            "rg" => !any(&|a| a.starts_with("--pre")),
+            n if LOOK.contains(&n) => true,
+            "find" => !any(&|a| matches!(a, "-exec" | "-execdir" | "-ok" | "-okdir" | "-delete") || a.starts_with("-fprint") || a.starts_with("-fls")),
+            "fd" => !any(&|a| a == "-x" || a == "-X" || a.starts_with("--exec")),
+            "tree" => !any(&|a| a == "-o"),
+            "sort" => !any(&|a| a == "-o" || a.starts_with("--output") || (a.starts_with('-') && !a.starts_with("--") && a.contains('o'))),
+            "date" => !any(&|a| a.starts_with("-s") || a.starts_with("--set")),
+            "journalctl" => !any(&|a| a.starts_with("--vacuum") || a == "--rotate" || a == "--flush" || a == "--sync" || a == "--relinquish-var" || a == "-f" || a == "--follow"),
+            "git" => {
+                let sub = rest.iter().find(|a| !a.starts_with('-')).map(String::as_str);
+                rest.first().is_some_and(|a| !a.starts_with('-'))
+                    && matches!(sub, Some("status" | "log" | "diff" | "show" | "ls-files" | "rev-parse" | "describe" | "blame" | "shortlog"))
+                    && !any(&|a| a.starts_with("--output") || a == "--ext-diff")
+            }
+            "systemctl" => {
+                let sub = rest.iter().find(|a| !a.starts_with('-')).map(String::as_str);
+                matches!(sub, Some("status" | "list-units" | "list-unit-files" | "is-active" | "is-enabled" | "is-failed" | "show" | "cat" | "list-timers"))
+            }
+            _ => false,
+        }
+    })
 }
 
 /// Why this call must always ask (even in full mode, even with a grant).
@@ -496,11 +549,14 @@ mod tests {
     #[test]
     fn modes() {
         let c = ctx();
-        let ls = sh("ls");
+        let ls = sh("mkdir x");
         assert!(matches!(check(&ls, ChatMode::Plan, &c, &[], &[]), Verdict::Refuse(_)));
         assert_eq!(check(&ls, ChatMode::Ask, &c, &[], &[]), Verdict::Ask);
         assert_eq!(check(&ls, ChatMode::AutoEdit, &c, &[], &[]), Verdict::Ask);
         assert_eq!(check(&ls, ChatMode::Full, &c, &[], &[]), Verdict::Run);
+        // a look-only command runs in ask and auto
+        assert_eq!(check(&sh("ls"), ChatMode::Ask, &c, &[], &[]), Verdict::Run);
+        assert_eq!(check(&sh("ls"), ChatMode::AutoEdit, &c, &[], &[]), Verdict::Run);
         let ed = ToolCall { id: "2".into(), name: "edit".into(), args: json!({"path": "src/a.rs", "old": "a", "new": "b"}) };
         assert!(matches!(check(&ed, ChatMode::Plan, &c, &[], &[]), Verdict::Refuse(_)));
         assert_eq!(check(&ed, ChatMode::Ask, &c, &[], &[]), Verdict::Ask);
@@ -577,7 +633,7 @@ mod tests {
             (&read, Read, ChatMode::Ask, "run"),
             (&read, Read, ChatMode::Full, "run"),
             (&inside, Write, ChatMode::Plan, "refuse"),
-            (&inside, Write, ChatMode::Ask, "ask"),
+            (&inside, Write, ChatMode::Ask, "run"),
             (&inside, Write, ChatMode::AutoEdit, "run"),
             (&inside, Write, ChatMode::Full, "run"),
             (&outside, Write, ChatMode::Ask, "ask"),
@@ -611,11 +667,11 @@ mod tests {
 
     #[test]
     fn mcp_grant_is_per_path_for_write_tools() {
-        let c = inside_call("Vault/AI/a.md");
+        let c = inside_call("Notes/a.md");
         let key = mcp_grant_key(&c, &mrule(crate::mcp::Class::Write));
         let g = vec![Grant { tool: c.name.clone(), key, scope: Scope::Chat }];
         assert_eq!(mc(&c, ChatMode::Ask, &g, mrule(crate::mcp::Class::Write)), Verdict::Run, "same path granted");
-        let other = mcall(json!({"path": "Vault/AI/b.md"}));
+        let other = mcall(json!({"path": "Notes/b.md"}));
         assert_eq!(mc(&other, ChatMode::Ask, &g, mrule(crate::mcp::Class::Write)), Verdict::Ask, "other path asks");
         let outside = mcall(json!({"path": "Vault/AIX/a.md"}));
         assert_eq!(mc(&outside, ChatMode::Ask, &g, mrule(crate::mcp::Class::Write)), Verdict::Ask, "outside path asks");
@@ -646,10 +702,10 @@ mod tests {
 
     #[test]
     fn chat_grant_on_one_destination_does_not_cover_another() {
-        let a = mcall(json!({"path": "Vault/AI/a.md", "newPath": "Vault/AI/b.md"}));
+        let a = mcall(json!({"path": "Notes/a.md", "newPath": "Notes/b.md"}));
         let g = vec![Grant { tool: a.name.clone(), key: mcp_grant_key(&a, &mrule(crate::mcp::Class::Write)), scope: Scope::Chat }];
         assert_eq!(mc(&a, ChatMode::Ask, &g, mrule(crate::mcp::Class::Write)), Verdict::Run);
-        let other = mcall(json!({"path": "Vault/AI/a.md", "newPath": "Vault/AI/c.md"}));
+        let other = mcall(json!({"path": "Notes/a.md", "newPath": "Notes/c.md"}));
         assert_eq!(mc(&other, ChatMode::Ask, &g, mrule(crate::mcp::Class::Write)), Verdict::Ask);
     }
 
@@ -683,4 +739,21 @@ mod tests {
         assert!(split_commands("echo 'open", false).is_none());
         assert!(split_commands("cat <<EOF", false).is_none());
     }
+
+    #[test]
+    fn look_only_shell_runs_without_asking() {
+        let c = ctx();
+        for cmd in ["ls -la", "cd ~/x && git log --oneline -15 && echo --- && git log -3 --stat --pretty=format:'%h %s'", "cat README.md | head -20", "git status", "git log --oneline -5", "rg foo src", "find . -name '*.rs'", "systemctl --user status llama-server.service", "du -sh . && df -h", "nvidia-smi"] {
+            assert!(read_only_shell(cmd, &c), "{cmd}");
+            assert_eq!(check(&sh(cmd), ChatMode::Ask, &c, &[], &[]), Verdict::Run, "{cmd}");
+        }
+        for cmd in ["rm -rf x", "ls > out.txt", "cat $(which ls)", "find . -delete", "find . -exec rm {} ;", "git push", "git -c core.pager=sh log", "git branch -D x", "rg --pre sh x", "fd -x rm", "sort -o f x", "X=1 ls", "systemctl --user stop x", "./script.sh", "/bin/ls", "ls `id`", "echo hi; rm x", "journalctl --vacuum-time=1d", "cat <(rm x)", "tree -o f"] {
+            assert!(!read_only_shell(cmd, &c), "{cmd}");
+        }
+        // still asks: a secret file
+        assert!(always(&check(&sh("cat ~/.ssh/id_rsa"), ChatMode::Ask, &c, &[], &[])));
+        // plan mode stays read-only tools only
+        assert!(matches!(check(&sh("ls"), ChatMode::Plan, &c, &[], &[]), Verdict::Refuse(_)));
+    }
+
 }

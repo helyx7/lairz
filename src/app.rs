@@ -141,6 +141,38 @@ pub fn server_ctx(port: u16) -> Option<u64> {
     v["default_generation_settings"]["n_ctx"].as_u64().or_else(|| v["n_ctx"].as_u64()).filter(|n| *n > 0)
 }
 
+/// Tool results kept whole however long the chat gets (the newest ones).
+const KEEP_RESULTS: usize = 3;
+
+/// Shrink the oldest tool results until the messages fit `budget`
+/// characters (about 2.5 per token, leaving room for the answer). The
+/// newest `KEEP_RESULTS` results stay whole; a shrunk one keeps its start.
+fn trim_old_results(arr: &mut [serde_json::Value], budget: usize) {
+    let len = |m: &serde_json::Value| m["content"].as_str().map_or_else(|| m["content"].to_string().len(), str::len);
+    let mut total: usize = arr.iter().map(len).sum();
+    if total <= budget {
+        return;
+    }
+    let tools: Vec<usize> = (0..arr.len()).filter(|&i| arr[i]["role"] == "tool").collect();
+    let old = tools.len().saturating_sub(KEEP_RESULTS);
+    for &i in &tools[..old] {
+        let text = arr[i]["content"].as_str().unwrap_or_default().to_string();
+        if text.len() <= 400 {
+            continue;
+        }
+        let mut cut = 300;
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        let short = format!("{}\n… [older tool result shortened to save context ({} chars); call the tool again if you need it]", &text[..cut], text.len());
+        total = total - text.len() + short.len();
+        arr[i]["content"] = serde_json::Value::String(short);
+        if total <= budget {
+            return;
+        }
+    }
+}
+
 /// Bytes as "16.6 GB".
 pub fn gb(b: u64) -> String {
     format!("{:.1} GB", b as f64 / 1e9)
@@ -502,6 +534,14 @@ pub fn add_reasoning(body: &mut serde_json::Value, c: &Config) {
         }
     }
 }
+
+/// System note sent whenever the model has tools: how to work as an agent.
+const AGENT_NOTE: &str = "You are an agent on the user's own computer, with tools. \
+Use them instead of guessing: when the question is about files, the system, the web or the user's notes, \
+call a tool first and answer from what it returns. Carry multi-step tasks through to the end (several tool \
+calls in a row are fine), then give a short summary of what you did. Prefer small reads: search or list \
+before reading, and read only the parts you need. If a tool fails, read the error and fix the call; never \
+repeat the exact same call. Answer in the user's language; Markdown is rendered.";
 
 /// Told to the model when the `skill` tool is offered.
 /// Small models seldom load a skill that is only "available": the rule is
@@ -1073,6 +1113,9 @@ impl App {
             sys.push(n);
         }
         let tools = self.models[self.chat_model].tools.then(|| self.tool_schemas());
+        if tools.is_some() {
+            sys.push(format!("{AGENT_NOTE}\nWorking directory: {}", tilde(&self.tool_ctx.cwd)));
+        }
         // `skill` is offered only with an auto skill; the line goes with it
         let skill_tool = tools.as_ref().and_then(|t| t.as_array()).and_then(|a| a.iter().find(|t| t["function"]["name"] == "skill"));
         if let Some(t) = skill_tool {
@@ -1117,6 +1160,11 @@ impl App {
                 ]})),
                 None => arr.push(serde_json::json!({"role": role, "content": text})),
             }
+        }
+        // long agent runs: shrink old tool results before the server's context overflows
+        if let Some(n) = self.ctx_size {
+            let tools_chars = tools.as_ref().map_or(0, |t| t.to_string().len());
+            trim_old_results(&mut arr, (n as usize * 5 / 2).saturating_sub(tools_chars));
         }
         let chars = |c: &serde_json::Value| c.as_str().or_else(|| c[0]["text"].as_str()).map_or(0, |c| c.chars().count());
         let n_chars = arr.iter().map(|m| chars(&m["content"])).sum();
@@ -3645,7 +3693,7 @@ mod tests {
             cfg.read_tools = vec!["read_note".into()];
             let a = app_with_mcp(vec![("notes", cfg)], memory);
             let sys = system_text(&a).unwrap_or_else(|| panic!("memory {memory}: no system message"));
-            assert!(sys.contains("Shared second brain: for non-trivial tasks first read \"Agents/_index.md\" with mcp__notes__read_note"), "memory {memory}: {sys}");
+            assert!(sys.contains("first read \"Agents/_index.md\" with mcp__notes__read_note"), "memory {memory}: {sys}");
         }
     }
 
@@ -3662,7 +3710,38 @@ mod tests {
         a.cfg.memory = "off".into();
         a.cfg.pc_info = false;
         a.mode = ChatMode::Full; // plan mode has its own system note
-        assert_eq!(system_text(&a), None, "same request as before: no system message");
+        // with tools: only the agent note
+        let sys = system_text(&a).unwrap();
+        assert!(sys.starts_with("You are an agent on the user's own computer") && !sys.contains("---"), "{sys}");
         assert!(!a.request_body().contains("Shared second brain"));
+        // a model without tools: no system message at all
+        let i = a.chat_model;
+        a.models[i].tools = false;
+        assert_eq!(system_text(&a), None, "no tools: no system message");
     }
+
+    #[test]
+    fn old_tool_results_shrink_to_fit() {
+        let big = "x".repeat(5000);
+        let mut arr: Vec<serde_json::Value> = vec![serde_json::json!({"role": "user", "content": "hi"})];
+        for _ in 0..6 {
+            arr.push(serde_json::json!({"role": "tool", "content": big}));
+        }
+        // fits: nothing changes
+        let mut same = arr.clone();
+        super::trim_old_results(&mut same, 1_000_000);
+        assert_eq!(same, arr);
+        // too big: the oldest shrink first, the newest 3 stay whole
+        super::trim_old_results(&mut arr, 20_000);
+        let lens: Vec<usize> = arr[1..].iter().map(|m| m["content"].as_str().unwrap().len()).collect();
+        assert!(lens[..3].iter().all(|&l| l < 500), "{lens:?}");
+        assert!(lens[3..].iter().all(|&l| l == 5000), "{lens:?}");
+        assert!(arr[1]["content"].as_str().unwrap().contains("shortened to save context"));
+        // only as many as needed
+        let mut arr2: Vec<serde_json::Value> = (0..6).map(|_| serde_json::json!({"role": "tool", "content": big})).collect();
+        super::trim_old_results(&mut arr2, 26_000);
+        let n_short = arr2.iter().filter(|m| m["content"].as_str().unwrap().len() < 500).count();
+        assert_eq!(n_short, 1);
+    }
+
 }

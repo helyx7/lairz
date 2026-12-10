@@ -457,15 +457,20 @@ impl Manager {
             let read = e.cfg.read_tools.iter().find(|t| {
                 t.contains("read") && allowed(&e.cfg, t) && e.tools.iter().any(|x| x.name == **t)
             });
-            Some(match read {
+            let mut note = match read {
                 Some(t) => format!(
-                    "Shared second brain: for non-trivial tasks first read \"{hub}\" with {} (or the server's read tool), then only the notes it points to. Write notes only where allowed.",
-                    tool_name(server, t)
+                    "Shared second brain: the user's notes are reachable with the `{p}` tools (paths are relative to the notes folder). For non-trivial tasks, and whenever the user mentions their notes, projects, vault, Obsidian or memory, first read \"{hub}\" with {} and then only the notes it points to. Use these tools for notes (never `read`, `write`, `edit` or `shell`: the notes are not in the working directory); do not guess what the notes say. Write notes only where allowed.",
+                    tool_name(server, t),
+                    p = tool_name(server, "")
                 ),
                 None => format!(
                     "Shared second brain: for non-trivial tasks first read \"{hub}\", then only the notes it points to. Write notes only where allowed."
                 ),
-            })
+            };
+            if let Some(dir) = e.cfg.free_write.first() {
+                note.push_str(&format!(" Your own folder (write freely, new notes go there): \"{dir}\"."));
+            }
+            Some(note)
         })
     }
 
@@ -988,8 +993,16 @@ hub = "Vault/AI/_index.md"
         wait_settled(&m, "notes");
         assert_eq!(
             m.brain_note().as_deref(),
-            Some("Shared second brain: for non-trivial tasks first read \"Agents/_index.md\" with mcp__notes__read_note (or the server's read tool), then only the notes it points to. Write notes only where allowed.")
+            Some("Shared second brain: the user's notes are reachable with the `mcp__notes__` tools (paths are relative to the notes folder). For non-trivial tasks, and whenever the user mentions their notes, projects, vault, Obsidian or memory, first read \"Agents/_index.md\" with mcp__notes__read_note and then only the notes it points to. Use these tools for notes (never `read`, `write`, `edit` or `shell`: the notes are not in the working directory); do not guess what the notes say. Write notes only where allowed.")
         );
+        // a free-write folder is named
+        let mut fw = cfg.clone();
+        fw.free_write = vec!["Agents".into()];
+        let mut mc = McpConfig::default();
+        mc.servers.insert("notes".into(), fw);
+        let m = Manager::start_all(mc);
+        wait_settled(&m, "notes");
+        assert!(m.brain_note().unwrap().ends_with(" Your own folder (write freely, new notes go there): \"Agents\"."));
 
         // no read tool listed: the sentence names no tool
         cfg.read_tools.clear();

@@ -13,6 +13,7 @@ mod font;
 mod launchd;
 mod macos;
 mod mcp;
+mod markdown;
 mod memory;
 mod model;
 mod paths;
