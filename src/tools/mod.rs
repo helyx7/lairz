@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 #[cfg(any(test, debug_assertions))]
 pub mod fake;
 pub mod exec;
+pub mod fuzzy;
 pub mod guard;
 pub mod parse;
 pub mod search;

@@ -116,7 +116,14 @@ impl Approval {
         let a = &call.args;
         let text = |k: &str| secrets::shown(a[k].as_str().unwrap_or_default());
         let diff = match call.name.as_str() {
-            "edit" => tools::diff_lines(&text("old"), &text("new")),
+            "edit" => {
+                // show the text the edit will really replace (it may differ
+                // from `old` in spaces, indentation or quotes)
+                let path = tools::resolve_path(a["path"].as_str().unwrap_or_default(), ctx);
+                let old = a["old"].as_str().unwrap_or_default();
+                let real = current_text(&path).and_then(|t| tools::fuzzy::find(&t, old).ok().map(|f| t[f.start..f.end].to_string()));
+                tools::diff_lines(&secrets::shown(real.as_deref().unwrap_or(old)), &text("new"))
+            }
             "write" => {
                 let path = tools::resolve_path(a["path"].as_str().unwrap_or_default(), ctx);
                 let old = current_text(&path).unwrap_or_default();
