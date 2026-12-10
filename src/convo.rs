@@ -2,7 +2,7 @@
 //! runs them (or asks the user) -> results go back to the model -> repeat
 //! until an answer has no calls. App keeps the messages; this file keeps the
 //! loop state (`Convo`) and the steps that move it along.
-use crate::app::{App, ChatMode, Msg, Role, Screen};
+use crate::app::{App, Msg, Role, Screen};
 use crate::mcp;
 use crate::tools::guard::{self, Grant, Scope, Verdict};
 use crate::tools::secrets;
@@ -228,17 +228,19 @@ pub fn is_loop(history: &[String], next: &str) -> bool {
 }
 
 /// Tool schemas for the request: built-in tools, `skill` when a skill is auto,
-/// then the MCP tools of ready servers. Plan mode: read-only tools only.
+/// then the MCP tools of ready servers. The same tools in every mode: the
+/// tool list sits at the start of the prompt, so a mode switch would otherwise
+/// throw llama-server's whole prompt cache away. Plan mode stays read-only:
+/// the guard refuses the other tools.
 pub fn schemas_for(app: &App) -> serde_json::Value {
     let shell = app.tool_ctx.shell.file_name().and_then(|n| n.to_str()).unwrap_or("sh");
-    let plan = app.mode == ChatMode::Plan;
-    let mut all = tools::schemas(shell, plan);
+    let mut all = tools::schemas(shell, false);
     if let Some(list) = all.as_array_mut() {
         let auto = crate::skills::auto(&app.cfg.skills_auto);
         if !auto.is_empty() {
             list.push(tools::skill_schema(&auto));
         }
-        list.extend(app.mcp.schemas(plan));
+        list.extend(app.mcp.schemas(false));
     }
     all
 }
@@ -1128,7 +1130,7 @@ mod tests {
     }
 
     #[test]
-    fn plan_mode_offers_only_read_mcp_tools() {
+    fn plan_mode_offers_the_same_tools_but_refuses_writes() {
         let mut a = app();
         let (mut cfg, _) = crate::mcp::fake::server_cfg("convo-plan", echo_script(json!({})), 5);
         cfg.read_tools = vec!["search".into()];
@@ -1137,9 +1139,21 @@ mod tests {
         mc.servers.insert("notes".into(), cfg);
         a.mcp = crate::mcp::Manager::start_all(mc);
         settle(&a.mcp);
+        let names = |a: &App| super::schemas_for(a).as_array().unwrap().iter().map(|t| t["function"]["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        a.mode = ChatMode::Ask;
+        let ask = names(&a);
         a.mode = ChatMode::Plan;
-        let names: Vec<String> = super::schemas_for(&a).as_array().unwrap().iter().map(|t| t["function"]["name"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names.iter().filter(|n| n.starts_with("mcp__")).collect::<Vec<_>>(), vec!["mcp__notes__search"], "{names:?}");
+        assert_eq!(names(&a), ask, "a mode switch keeps the prompt start (and its cache)");
+        assert!(ask.iter().any(|n| n == "mcp__notes__write_note") && ask.iter().any(|n| n == "write"));
+        let dir = temp("plan-refuse");
+        fresh(&mut a, &dir, ChatMode::Plan);
+        answer(&mut a, vec![Ev::ToolCalls(vec![call("p1", "write", json!({"path": "x.txt", "content": "x"})), call("p2", "mcp__notes__write_note", json!({"path": "n.md"}))]), Ev::Done]);
+        wait_tools(&mut a);
+        let outs: Vec<&Msg> = a.msgs.iter().filter(|m| m.role == Role::Tool).collect();
+        assert_eq!(outs.len(), 2);
+        assert!(outs.iter().all(|m| !m.tool_ok && m.text.contains("plan mode")), "{:?}", outs.iter().map(|m| &m.text).collect::<Vec<_>>());
+        assert!(a.convo.approval.is_none(), "refused, never asked");
+        assert!(!dir.join("x.txt").exists());
     }
 
     #[test]
