@@ -115,6 +115,8 @@ pub struct Approval {
     pub always: bool,
     /// the diff shown for edit/write, computed once when the question is asked
     pub diff: Vec<(char, String)>,
+    /// the arguments as popup text (masked, capped), built once for the popup
+    pub text: crate::tool_view::PopupText,
 }
 
 impl Approval {
@@ -138,7 +140,8 @@ impl Approval {
             }
             _ => Vec::new(),
         };
-        Approval { call, reason, always, diff }
+        let text = crate::tool_view::popup_text(&call.args);
+        Approval { call, reason, always, diff, text }
     }
 }
 

@@ -6,6 +6,7 @@ mod chat;
 mod convo;
 mod clipboard;
 mod stream;
+mod tool_view;
 mod tools;
 mod theme;
 mod config;

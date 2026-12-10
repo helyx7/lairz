@@ -1982,9 +1982,10 @@ fn draw_loop_ask(f: &mut Frame, area: Rect, app: &App) {
     let orange = Color::Rgb(230, 190, 80);
     let mut body: Vec<Line> = Vec::new();
     for call in &ask.cycle {
+        let arg = crate::tool_view::arg(&call.name, &call.args);
         let line = secrets::shown(&match call.name.as_str() {
-            "shell" => format!("$ {}", tool_arg(call)),
-            _ => format!("{} {}", call.name, tool_arg(call)),
+            "shell" => format!("$ {arg}"),
+            _ => format!("{} {arg}", crate::tool_view::display_name(&call.name)),
         });
         for l in wrap(&line, inner) {
             body.push(Line::from(Span::styled(format!(" {l}"), Style::default().fg(FG))));
@@ -2035,22 +2036,31 @@ fn draw_user_ask(f: &mut Frame, area: Rect, app: &App) {
     );
 }
 
-/// Most rendered rows of a tool's arguments the approval popup shows.
-const APPROVAL_ARG_ROWS: usize = 12;
+/// Most source lines of a tool's arguments the popups draw (the popup scrolls;
+/// the rest is counted). Keeps a huge `content` from making every frame slow.
+const ARG_LINES: usize = 400;
 
-/// Rows of a tool's arguments for the approval popup: the JSON, wrapped to `inner`
-/// columns, at most `APPROVAL_ARG_ROWS` rows. Text past that is counted, not drawn.
-fn approval_arg_rows(a: &serde_json::Value, inner: usize) -> Vec<String> {
-    let pretty = secrets::shown(&serde_json::to_string_pretty(a).unwrap_or_default());
-    // every row holds at least one character, so this many characters cover the rows shown
-    let shown: String = pretty.chars().take(APPROVAL_ARG_ROWS * inner.max(1)).collect();
-    let left = pretty.chars().count() - shown.chars().count();
-    let mut rows: Vec<String> = shown.lines().flat_map(|l| wrap(l, inner)).collect();
-    if rows.len() > APPROVAL_ARG_ROWS || left > 0 {
-        rows.truncate(APPROVAL_ARG_ROWS);
-        rows.push(format!("… ({left} more characters cut)"));
+/// Most wrapped rows one source line of an approval body takes; the rest is `…`.
+const ROWS_PER_LINE: usize = 50;
+
+/// The argument text of the approval popup (built once, see `Approval::new`),
+/// wrapped to `inner` columns. A line past `ROWS_PER_LINE` rows is cut; text
+/// past the popup's cap is named in red, so nothing is approved blind.
+fn arg_body(text: &crate::tool_view::PopupText, inner: usize, body: &mut Vec<Line>, style: Style) {
+    for l in &text.lines {
+        let rows = wrap(l, inner);
+        let cut = rows.len() > ROWS_PER_LINE;
+        for row in rows.into_iter().take(ROWS_PER_LINE) {
+            body.push(Line::from(Span::styled(row, style)));
+        }
+        if cut {
+            body.push(Line::from(Span::styled("…", style)));
+        }
     }
-    rows
+    if text.hidden > 0 {
+        let msg = format!("⚠ {} lines not shown (too long) — say no if unsure", text.hidden);
+        body.push(Line::from(Span::styled(msg, Style::default().fg(Color::Red))));
+    }
 }
 
 /// Permission question over the chat: the tool and what it will do, then
@@ -2064,8 +2074,7 @@ fn draw_approval(f: &mut Frame, area: Rect, app: &App) {
     let orange = Color::Rgb(230, 190, 80);
 
     // the body: what the tool will do
-    let a = &ap.call.args;
-    let arg = |k: &str| secrets::shown(a[k].as_str().unwrap_or_default());
+    let arg = |k: &str| secrets::shown(ap.call.args[k].as_str().unwrap_or_default());
     let mut body: Vec<Line> = Vec::new();
     let plain = |text: &str, style: Style, body: &mut Vec<Line>| {
         for l in wrap(text, inner) {
@@ -2079,12 +2088,8 @@ fn draw_approval(f: &mut Frame, area: Rect, app: &App) {
             plain(&arg("path"), Style::default().fg(th().dim), &mut body);
             diff_body(&ap.diff, inner, &mut body);
         }
-        // MCP and other argument-only tools: the arguments as JSON, first lines only
-        _ => {
-            for row in approval_arg_rows(a, inner) {
-                body.push(Line::from(Span::styled(row, Style::default().fg(FG))));
-            }
-        }
+        // MCP and other argument-only tools: the path, then the arguments as text
+        _ => arg_body(&ap.text, inner, &mut body, Style::default().fg(FG)),
     }
 
     let head = ap.always.then(|| {
@@ -2100,7 +2105,7 @@ fn draw_approval(f: &mut Frame, area: Rect, app: &App) {
         area,
         &app.approval_ui,
         ChoicePopup {
-            title: format!(" ⚙ {} ", ap.call.name),
+            title: format!(" ⚙ {} ", crate::tool_view::display_name(&ap.call.name)),
             head,
             body,
             options,
@@ -2459,8 +2464,11 @@ fn message_lines(app: &App, msg: &crate::app::Msg, live: bool, w: usize, call_id
                 return lines;
             }
             let mark = if msg.tool_ok { "⚙" } else { "✗" };
+            let first = crate::tool_view::collapsed(&msg.tool_name, &secrets::shown(&msg.text), msg.tool_ok)
+                .first()
+                .map_or(String::new(), |r| r.text().to_string());
             lines.push(Line::from(Span::styled(
-                format!("{mark} {} {}", msg.tool_name, secrets::shown(&msg.text).lines().next().unwrap_or("")),
+                format!("{mark} {} {first}", crate::tool_view::display_name(&msg.tool_name)),
                 Style::default().fg(th().dim),
             )));
         }
@@ -3048,36 +3056,42 @@ fn assistant_lines(app: &App, msg: &crate::app::Msg, live: bool, w: usize) -> Ve
     out
 }
 
-/// What a tool call shows after the tool name: the command, the path,
-/// the pattern or the URL; other tools show their arguments as JSON.
-pub(crate) fn tool_arg(call: &crate::tools::ToolCall) -> String {
-    let a = &call.args;
-    let s = |k: &str| a[k].as_str().unwrap_or_default().to_string();
-    let raw = match call.name.as_str() {
-        "shell" => s("cmd"),
-        "read" | "write" | "edit" | "ls" => s("path"),
-        "glob" | "grep" => s("pattern"),
-        "web_fetch" => s("url"),
-        "skill" => s("name"),
-        "ask_user" => s("question"),
-        _ => a.to_string(),
-    };
-    raw.split_whitespace().collect::<Vec<_>>().join(" ")
+/// One row of a collapsed or expanded tool result.
+fn result_row(row: crate::tool_view::Row) -> Line<'static> {
+    use crate::tool_view::Row;
+    match row {
+        Row::Dim(t) => Line::from(vec![Span::raw("    "), Span::styled(t, Style::default().fg(DIM))]),
+        Row::ErrLead(t) => Line::from(vec![
+            Span::styled("  ✗ ", Style::default().fg(Color::Red)),
+            Span::styled(t, Style::default().fg(DIM)),
+        ]),
+        Row::Fail(t) => Line::from(Span::styled(format!("  ✗ {t}"), Style::default().fg(Color::Red))),
+    }
 }
 
-/// One tool call: `⚙ tool  arg` (spinner while it runs), then its result
-/// dim and collapsed to 3 lines; Ctrl-O shows all of it.
+/// One tool call: `⚙ name  arg` (spinner while it runs), then its result
+/// as a few dim rows (tool_view); Ctrl-O shows all of it.
 fn tool_lines(app: &App, call: &crate::tools::ToolCall, result: Option<&crate::app::Msg>, w: usize) -> Vec<Line<'static>> {
+    use crate::tool_view;
     let mut out: Vec<Line<'static>> = Vec::new();
+    // secrets in the result are masked before it is split into rows
+    let raw = result.map(|r| (secrets::shown(&r.text), r.tool_ok));
+    let (rows, more) = match (&raw, app.show_thinking) {
+        (Some((t, ok)), true) => (tool_view::expanded(t, *ok), false),
+        (Some((t, ok)), false) => {
+            let collapsed = tool_view::collapsed(&call.name, t, *ok);
+            // only the line count of the full text is needed here
+            let more = tool_view::expanded_text(t).lines().count() > collapsed.len();
+            (collapsed, more)
+        }
+        (None, _) => (Vec::new(), false),
+    };
     let mut head = vec![
         Span::styled("⚙ ", Style::default().fg(th().accent)),
-        Span::styled(call.name.clone(), Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
-        Span::styled(format!("  {}", secrets::shown(&tool_arg(call))), Style::default().fg(FG)),
+        Span::styled(tool_view::display_name(&call.name), Style::default().fg(th().accent).add_modifier(Modifier::BOLD)),
+        Span::styled(format!("  {}", secrets::shown(&tool_view::arg(&call.name, &call.args))), Style::default().fg(FG)),
     ];
-    // secrets in the result are masked before it is split into lines
-    let text = result.map(|r| secrets::shown(&r.text));
-    let lines_all = text.as_deref().map_or(0, |t| t.lines().count());
-    if !app.show_thinking && lines_all > 3 {
+    if more {
         head.push(Span::styled("  · ctrl-o show all", Style::default().fg(DIM)));
     }
     if app.convo.running.as_ref().is_some_and(|r| r.call.id == call.id) {
@@ -3089,16 +3103,8 @@ fn tool_lines(app: &App, call: &crate::tools::ToolCall, result: Option<&crate::a
         head.push(Span::styled("  · waiting for you", Style::default().fg(th().accent)));
     }
     out.push(fit_line(Line::from(head), w));
-    if let Some(r) = result {
-        let shown = if app.show_thinking { lines_all } else { lines_all.min(3) };
-        for (i, l) in text.iter().flat_map(|t| t.lines()).take(shown).enumerate() {
-            let lead = if i == 0 && !r.tool_ok {
-                Span::styled("  ✗ ", Style::default().fg(Color::Red))
-            } else {
-                Span::raw("    ")
-            };
-            out.push(fit_line(Line::from(vec![lead, Span::styled(l.to_string(), Style::default().fg(DIM))]), w));
-        }
+    for row in rows {
+        out.push(fit_line(result_row(row), w));
     }
     out
 }
@@ -3382,13 +3388,73 @@ mod tool_view_tests {
 
     #[test]
     fn approval_args_are_capped_by_rows() {
-        let big = json!({"path": "a.md", "body": "x".repeat(50 * 1024)});
-        let rows = super::approval_arg_rows(&big, 40);
-        assert!(rows.len() <= super::APPROVAL_ARG_ROWS + 1, "{} rows", rows.len());
-        assert!(rows.last().unwrap().contains("more"), "{:?}", rows.last());
-        assert!(rows.iter().all(|r| r.chars().count() <= 40), "rows fit the popup width");
-        let small = json!({"path": "a.md"});
-        assert!(super::approval_arg_rows(&small, 40).iter().all(|r| !r.contains("more")));
+        use ratatui::prelude::{Line, Style};
+        // 3002 lines (path, label, 3000 text): the popup keeps 2000 and says 1002 are not shown
+        let text = crate::tool_view::popup_text(&json!({"path": "a.md", "content": "line\n".repeat(3000)}));
+        let mut body: Vec<Line> = Vec::new();
+        super::arg_body(&text, 40, &mut body, Style::default());
+        let shown: String = body.iter().map(|l| l.to_string()).collect::<Vec<_>>().join("\n");
+        assert!(shown.contains("⚠ 1002 lines not shown"), "{shown}");
+        assert!(body.len() <= 2000 + 2 + 1, "{} rows", body.len());
+    }
+
+    #[test]
+    fn approval_long_line_takes_at_most_rows_per_line() {
+        use ratatui::prelude::{Line, Style};
+        let text = crate::tool_view::popup_text(&json!({"content": "x".repeat(5000)}));
+        let mut body: Vec<Line> = Vec::new();
+        super::arg_body(&text, 40, &mut body, Style::default());
+        // 50 wrapped rows, then the marker, and nothing hidden
+        assert_eq!(body.len(), super::ROWS_PER_LINE + 2, "{} rows", body.len());
+        assert!(!body.iter().any(|l| l.to_string().contains("not shown")));
+    }
+
+    /// The approval popup for one MCP call, drawn over the chat.
+    fn approval_chat(name: &str, args: serde_json::Value) -> App {
+        let mut a = app();
+        let call = ToolCall { id: "c1".into(), name: name.into(), args };
+        a.convo.approval = Some(crate::convo::Approval::new(call, None, false, &a.tool_ctx));
+        a
+    }
+
+    #[test]
+    fn approval_popup_mcp_patch_reads_as_text() {
+        let a = approval_chat(
+            "mcp__obsidian__patch_note",
+            json!({"path": "40 - Référence/AI/x.md", "oldString": "## Old\nold line", "newString": "## New\nnew line"}),
+        );
+        let s = screen(&a);
+        assert!(s.contains("⚙ obsidian · patch note"), "{s}");
+        assert!(s.contains("40 - Référence/AI/x.md"), "{s}");
+        assert!(s.contains("replace:") && s.contains("with:"), "{s}");
+        assert!(s.contains("## Old") && s.contains("new line"), "{s}");
+        assert!(!s.contains("\\n") && !s.contains("oldString") && !s.contains("newString"), "raw JSON shown: {s}");
+        // the path is the first line of the body, above the replace text
+        let (p, r) = (s.find("40 - Référence").unwrap(), s.find("replace:").unwrap());
+        assert!(p < r, "{s}");
+    }
+
+    #[test]
+    fn approval_popup_mcp_write_shows_content_masked() {
+        let tok = format!("ghp_{}", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8");
+        let a = approval_chat(
+            "mcp__obsidian__write_note",
+            json!({"path": "n.md", "content": format!("# Title\nkey {tok}\nbody")}),
+        );
+        let s = screen(&a);
+        assert!(s.contains("⚙ obsidian · write note"), "{s}");
+        assert!(s.contains("content:") && s.contains("# Title") && s.contains("body"), "{s}");
+        assert!(!s.contains(&tok), "secret shown: {s}");
+    }
+
+    #[test]
+    fn loop_popup_mcp_line_is_clean() {
+        let call = ToolCall { id: "c1".into(), name: "mcp__obsidian__patch_note".into(), args: json!({"path": "n.md"}) };
+        let mut a = app();
+        a.convo.loop_ask = Some(crate::convo::LoopAsk { held: call.clone(), cycle: vec![call] });
+        let s = screen(&a);
+        assert!(s.contains("obsidian · patch note n.md"), "{s}");
+        assert!(!s.contains("mcp__obsidian"), "{s}");
     }
 
     #[test]
@@ -3435,6 +3501,78 @@ mod tool_view_tests {
         let s = screen(&a);
         let shown = (0..10).filter(|i| s.contains(&format!("out{i}"))).count();
         assert_eq!(shown, 10, "{s}");
+    }
+
+    /// One tool call with its result, any tool name, any args.
+    fn call_chat(name: &str, args: serde_json::Value, text: &str, ok: bool) -> App {
+        let mut a = app();
+        let mut asst = Msg::new(Role::Assistant, "");
+        asst.calls = vec![ToolCall { id: "c1".into(), name: name.into(), args }];
+        a.msgs.push(asst);
+        let mut t = Msg::new(Role::Tool, text);
+        t.tool_id = Some("c1".into());
+        t.tool_name = name.into();
+        t.tool_ok = ok;
+        a.msgs.push(t);
+        a
+    }
+
+    #[test]
+    fn tool_line_mcp_collapsed_is_clean() {
+        let path = "40 - Référence/AI/projects/helix-suivi-34.md";
+        let a = call_chat(
+            "mcp__obsidian__patch_note",
+            json!({"newString": "## Branches (rien poussé)\n\n- `agent/issue-34`", "path": path}),
+            "{\n  \"success\": true,\n  \"path\": \"40 - Référence/AI/projects/helix-suivi-34.md\"\n}",
+            true,
+        );
+        let s = screen(&a);
+        assert!(s.contains("⚙ obsidian · patch note  40 - Référence/AI/projects/helix-suivi-34.md"), "{s}");
+        assert!(s.contains("✓ saved 40 - Référence/AI/projects/helix-suivi-34.md"), "{s}");
+        assert!(!s.contains("newString") && !s.contains("\"success\""), "raw JSON shown: {s}");
+        assert!(s.contains("ctrl-o show all"), "{s}");
+    }
+
+    #[test]
+    fn tool_line_mcp_expanded_shows_json_masked() {
+        let tok = format!("ghp_{}", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8");
+        let mut a = call_chat(
+            "mcp__s__get",
+            json!({"query": "x"}),
+            &format!("{{\n  \"success\": false,\n  \"error\": \"bad {tok}\"\n}}"),
+            true,
+        );
+        let s = screen(&a);
+        assert!(s.contains("✗ bad"), "{s}");
+        assert!(!s.contains(&tok), "{s}");
+        a.show_thinking = true;
+        let s = screen(&a);
+        assert!(s.contains("\"success\": false"), "{s}");
+        assert!(!s.contains(&tok), "{s}");
+    }
+
+    #[test]
+    fn tool_line_todo_head_and_checklist() {
+        let args = json!({"items": [
+            {"text": "fmt fix", "done": true},
+            {"text": "tests"},
+            {"text": "bump"},
+        ]});
+        let a = call_chat("todo", args, "[x] fmt fix\n[ ] tests\n[ ] bump\n", true);
+        let s = screen(&a);
+        assert!(s.contains("⚙ todo  1/3 done"), "{s}");
+        assert!(s.contains("[x] fmt fix") && s.contains("[ ] bump"), "{s}");
+    }
+
+    #[test]
+    fn tool_line_todo_many_items_collapsed_max_five() {
+        let items: Vec<_> = (0..7).map(|i| json!({"text": format!("t{i}"), "done": i < 2})).collect();
+        let text: String = (0..7).map(|i| format!("[{}] t{i}\n", if i < 2 { "x" } else { " " })).collect();
+        let a = call_chat("todo", json!({ "items": items }), &text, true);
+        let s = screen(&a);
+        assert!(s.contains("⚙ todo  2/7 done"), "{s}");
+        assert!(s.contains("[ ] t4") && !s.contains("[ ] t5"), "{s}");
+        assert!(s.contains("… +2"), "{s}");
     }
 
     /// The screen at a given width, with the mode and the folder set.
