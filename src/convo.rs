@@ -18,6 +18,9 @@ use std::sync::Arc;
 /// Answers in a row with broken tool calls before the loop gives up.
 const MAX_BAD: u8 = 3;
 
+/// Sent when the step budget runs out (Hermes Agent's max-iterations summary idea).
+const WRAP_UP: &str = "Step limit reached: do not call any more tools. In a short answer, say what you did, what is left, and what to do next";
+
 /// Calls remembered per task for the loop check: enough for a cycle of 3 repeated 3 times.
 const LOOP_WINDOW: usize = 9;
 
@@ -97,6 +100,10 @@ pub struct Convo {
     pub loop_ask: Option<LoopAsk>,
     /// the model's multiple-choice question, waiting for the user's answer
     pub user_ask: Option<UserAsk>,
+    /// tool rounds run this task (for the step budget)
+    pub steps: u32,
+    /// the step budget ran out: the next answer is the last, without tools
+    pub wrap_up: bool,
 }
 
 /// A call that needs the user's permission first.
@@ -261,6 +268,17 @@ impl App {
 
     /// An answer just ended: find its calls, then run them or end the task.
     pub(crate) fn answer_done(&mut self) {
+        if self.convo.wrap_up {
+            // the last answer of a task over its step budget: calls are not run
+            let dropped = !self.convo.queue.is_empty() || self.convo.bad_pending.is_some();
+            if let Some(last) = self.msgs.iter_mut().rev().find(|m| m.role == Role::Assistant) {
+                last.calls.clear(); // no tool results will follow them
+            }
+            let n = self.convo.steps;
+            self.end_loop();
+            self.sys(if dropped { format!("step limit ({n}) reached: stopped, the model still wanted tools") } else { format!("step limit ({n}) reached: summary above") });
+            return;
+        }
         let native = !self.convo.queue.is_empty();
         if !native && self.models.get(self.chat_model).is_some_and(|m| m.tools) {
             // text fallback: calls written as text instead of native tool calls
@@ -317,6 +335,15 @@ impl App {
             }
             let Some(call) = self.convo.queue.pop_front() else {
                 if std::mem::take(&mut self.convo.round) {
+                    self.convo.steps += 1;
+                    let max = self.cfg.max_steps;
+                    if max > 0 && self.convo.steps >= max {
+                        // budget spent: one last answer, tools off, to sum up
+                        self.convo.wrap_up = true;
+                        let mut note = Msg::new(Role::User, format!("{WRAP_UP} ({max} tool rounds)"));
+                        note.tool_name = "error".into(); // shown as a dim ⚠ line
+                        self.msgs.push(note);
+                    }
                     self.continue_stream();
                 }
                 return;
@@ -546,6 +573,8 @@ impl App {
         self.convo.bad_pending = None;
         self.convo.bad_calls = 0; // the count is per task
         self.convo.history.clear(); // so is the loop check
+        self.convo.steps = 0; // and the step budget
+        self.convo.wrap_up = false;
         self.convo.grants.retain(|g| g.scope != Scope::Task);
     }
 }
@@ -716,6 +745,59 @@ mod tests {
         let last: &Msg = a.msgs.last().unwrap();
         assert_eq!(last.role, Role::System);
         assert_eq!(last.text, "tool calls kept failing, stopped");
+    }
+
+    /// Two read rounds with max_steps = 2: the budget is spent after the second.
+    fn spend_budget(tag: &str) -> App {
+        let dir = temp(tag);
+        std::fs::write(dir.join("f.txt"), "x\n").unwrap();
+        let mut a = app();
+        a.cfg.max_steps = 2;
+        fresh(&mut a, &dir, ChatMode::Full);
+        for i in 0..2 {
+            answer(&mut a, vec![Ev::ToolCalls(vec![call(&format!("c{i}"), "read", json!({"path": "f.txt"}))]), Ev::Done]);
+            wait_tools(&mut a);
+        }
+        a
+    }
+
+    #[test]
+    fn step_budget_asks_for_a_summary_without_tools() {
+        let mut a = spend_budget("steps");
+        assert!(a.convo.wrap_up && a.streaming, "one last request");
+        let note = a.msgs.iter().rev().find(|m| m.role == Role::User).unwrap();
+        assert!(note.tool_name == "error" && note.text.starts_with("Step limit reached"), "{}", note.text);
+        let body: Value = serde_json::from_str(&a.request_body()).unwrap();
+        assert_eq!(body["tool_choice"], "none");
+        assert!(body["tools"].is_array(), "same tool list: the prompt cache holds");
+        answer(&mut a, vec![Ev::Token("Did X, Y is left.".into()), Ev::Done]);
+        assert!(!a.streaming && !a.convo.wrap_up && a.convo.steps == 0, "task over, budget reset");
+        assert_eq!(a.msgs.last().unwrap().text, "step limit (2) reached: summary above");
+        let body: Value = serde_json::from_str(&a.request_body()).unwrap();
+        assert!(body.get("tool_choice").is_none(), "next task has tools again");
+    }
+
+    #[test]
+    fn step_budget_does_not_run_calls_in_the_last_answer() {
+        let mut a = spend_budget("steps2");
+        answer(&mut a, vec![Ev::ToolCalls(vec![call("c9", "shell", json!({"cmd": "echo hi"}))]), Ev::Done]);
+        assert!(!a.streaming && a.convo.running.is_none() && a.convo.queue.is_empty(), "call not run");
+        assert!(a.msgs.iter().all(|m| m.calls.iter().all(|c| c.id != "c9")), "no tool_calls left without a result");
+        assert!(a.msgs.last().unwrap().text.contains("still wanted tools"));
+    }
+
+    #[test]
+    fn no_step_budget_when_zero() {
+        let dir = temp("steps0");
+        std::fs::write(dir.join("f.txt"), "x\n").unwrap();
+        let mut a = app();
+        a.cfg.max_steps = 0;
+        fresh(&mut a, &dir, ChatMode::Full);
+        for i in 0..5 {
+            answer(&mut a, vec![Ev::ToolCalls(vec![call(&format!("c{i}"), "read", json!({"path": "f.txt", "limit": i + 1}))]), Ev::Done]);
+            wait_tools(&mut a);
+        }
+        assert!(!a.convo.wrap_up && a.convo.steps == 5);
     }
 
     #[test]
