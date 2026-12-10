@@ -65,6 +65,9 @@ pub struct Msg {
     pub tool_name: String,
     /// Tool messages: the tool finished without error
     pub tool_ok: bool,
+    /// Tool messages: the shortened form sent to the model once this result
+    /// aged out of the context budget; frozen, so the request prefix holds
+    pub short: Option<String>,
 }
 
 impl Msg {
@@ -81,6 +84,7 @@ impl Msg {
             tool_id: None,
             tool_name: String::new(),
             tool_ok: true,
+            short: None,
         }
     }
 }
@@ -144,33 +148,43 @@ pub fn server_ctx(port: u16) -> Option<u64> {
 /// Tool results kept whole however long the chat gets (the newest ones).
 const KEEP_RESULTS: usize = 3;
 
-/// Shrink the oldest tool results until the messages fit `budget`
-/// characters (about 2.5 per token, leaving room for the answer). The
-/// newest `KEEP_RESULTS` results stay whole; a shrunk one keeps its start.
-fn trim_old_results(arr: &mut [serde_json::Value], budget: usize) {
+/// Start of the marker that a shortened tool result ends with.
+const SHORT_MARK: &str = "… [older tool result shortened to save context";
+
+/// The shortened form of a long tool result (None: short enough, or
+/// already shortened). It keeps the first 300 bytes.
+fn shorten_result(text: &str) -> Option<String> {
+    if text.len() <= 400 || text.contains(SHORT_MARK) {
+        return None;
+    }
+    let mut cut = 300;
+    while !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    Some(format!("{}\n{SHORT_MARK} ({} chars); call the tool again if you need it]", &text[..cut], text.len()))
+}
+
+/// When the messages are over `budget` characters (about 2.5 per token,
+/// leaving room for the answer), shorten every aged tool result at once.
+/// `aged` holds (request index, message index) of each result older than
+/// the newest `KEEP_RESULTS`. Returns the (message index, short text) pairs
+/// it shortened, so the caller can freeze them. Shortening all of them,
+/// not just enough to fit, keeps the request prefix from moving each turn.
+fn trim_old_results(arr: &mut [serde_json::Value], aged: &[(usize, usize)], budget: usize) -> Vec<(usize, String)> {
     let len = |m: &serde_json::Value| m["content"].as_str().map_or_else(|| m["content"].to_string().len(), str::len);
-    let mut total: usize = arr.iter().map(len).sum();
+    let total: usize = arr.iter().map(len).sum();
     if total <= budget {
-        return;
+        return Vec::new();
     }
-    let tools: Vec<usize> = (0..arr.len()).filter(|&i| arr[i]["role"] == "tool").collect();
-    let old = tools.len().saturating_sub(KEEP_RESULTS);
-    for &i in &tools[..old] {
-        let text = arr[i]["content"].as_str().unwrap_or_default().to_string();
-        if text.len() <= 400 {
+    let mut frozen = Vec::new();
+    for &(i, mi) in aged {
+        let Some(short) = shorten_result(arr[i]["content"].as_str().unwrap_or_default()) else {
             continue;
-        }
-        let mut cut = 300;
-        while !text.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        let short = format!("{}\n… [older tool result shortened to save context ({} chars); call the tool again if you need it]", &text[..cut], text.len());
-        total = total - text.len() + short.len();
-        arr[i]["content"] = serde_json::Value::String(short);
-        if total <= budget {
-            return;
-        }
+        };
+        arr[i]["content"] = serde_json::Value::String(short.clone());
+        frozen.push((mi, short));
     }
+    frozen
 }
 
 /// Bytes as "16.6 GB".
@@ -1068,7 +1082,10 @@ impl App {
         if self.memory_mode() != "off" && self.mem_note.is_none() {
             self.mem_note = Some(self.memory_note());
         }
-        let (body, chars) = self.build_request();
+        let (body, chars, freeze) = self.build_request();
+        for (mi, short) in freeze {
+            self.msgs[mi].short = Some(short); // frozen: the next request sends the same text
+        }
         self.req_chars = chars;
         let port = self.models[self.chat_model].port;
         let url = format!("http://127.0.0.1:{port}/v1/chat/completions");
@@ -1086,12 +1103,13 @@ impl App {
 
     /// The request body the next answer is asked with.
     pub fn request_body(&self) -> String {
-        self.build_request().0.to_string()
+        self.build_request().0.to_string() // freezing happens when the request is sent
     }
 
     /// The chat request from `msgs` (system note, history, tool calls and
-    /// results) and the number of characters sent.
-    fn build_request(&self) -> (serde_json::Value, usize) {
+    /// results), the number of characters sent, and the tool results to
+    /// freeze (message index, short text) once the request is sent.
+    fn build_request(&self) -> (serde_json::Value, usize, Vec<(usize, String)>) {
         // build OpenAI messages from history (skip system markers)
         let mut arr: Vec<serde_json::Value> = Vec::new();
         // one system message only: some chat templates (Qwen) reject a
@@ -1126,12 +1144,15 @@ impl App {
         if !sys.is_empty() {
             arr.push(serde_json::json!({"role": "system", "content": sys.join("\n\n---\n\n")}));
         }
-        for m in &self.msgs {
+        // (request index, message index) of each tool result sent
+        let mut tool_slots: Vec<(usize, usize)> = Vec::new();
+        for (mi, m) in self.msgs.iter().enumerate() {
             match m.role {
                 Role::System => continue,
                 Role::Tool => {
                     if let Some(id) = &m.tool_id {
-                        arr.push(serde_json::json!({"role": "tool", "tool_call_id": id, "content": m.text}));
+                        tool_slots.push((arr.len(), mi));
+                        arr.push(serde_json::json!({"role": "tool", "tool_call_id": id, "content": m.short.as_deref().unwrap_or(&m.text)}));
                     }
                     continue;
                 }
@@ -1161,10 +1182,12 @@ impl App {
                 None => arr.push(serde_json::json!({"role": role, "content": text})),
             }
         }
-        // long agent runs: shrink old tool results before the server's context overflows
+        // long agent runs: shorten old tool results before the server's context overflows
+        let mut freeze = Vec::new();
         if let Some(n) = self.ctx_size {
             let tools_chars = tools.as_ref().map_or(0, |t| t.to_string().len());
-            trim_old_results(&mut arr, (n as usize * 5 / 2).saturating_sub(tools_chars));
+            let aged = &tool_slots[..tool_slots.len().saturating_sub(KEEP_RESULTS)];
+            freeze = trim_old_results(&mut arr, aged, (n as usize * 5 / 2).saturating_sub(tools_chars));
         }
         let chars = |c: &serde_json::Value| c.as_str().or_else(|| c[0]["text"].as_str()).map_or(0, |c| c.chars().count());
         let n_chars = arr.iter().map(|m| chars(&m["content"])).sum();
@@ -1190,7 +1213,7 @@ impl App {
                 body["tool_choice"] = "none".into();
             }
         }
-        (body, n_chars)
+        (body, n_chars, freeze)
     }
 
     /// Drain streaming tokens into the last assistant message.
@@ -3727,21 +3750,60 @@ mod tests {
         for _ in 0..6 {
             arr.push(serde_json::json!({"role": "tool", "content": big}));
         }
+        // the first 3 tool results (request index 1..=3) are the aged ones
+        let aged: Vec<(usize, usize)> = (1..=3).map(|i| (i, i)).collect();
         // fits: nothing changes
         let mut same = arr.clone();
-        super::trim_old_results(&mut same, 1_000_000);
+        assert!(super::trim_old_results(&mut same, &aged, 1_000_000).is_empty());
         assert_eq!(same, arr);
-        // too big: the oldest shrink first, the newest 3 stay whole
-        super::trim_old_results(&mut arr, 20_000);
+        // too big: every aged result shrinks, the newest 3 stay whole
+        let frozen = super::trim_old_results(&mut arr, &aged, 20_000);
         let lens: Vec<usize> = arr[1..].iter().map(|m| m["content"].as_str().unwrap().len()).collect();
         assert!(lens[..3].iter().all(|&l| l < 500), "{lens:?}");
         assert!(lens[3..].iter().all(|&l| l == 5000), "{lens:?}");
         assert!(arr[1]["content"].as_str().unwrap().contains("shortened to save context"));
-        // only as many as needed
-        let mut arr2: Vec<serde_json::Value> = (0..6).map(|_| serde_json::json!({"role": "tool", "content": big})).collect();
-        super::trim_old_results(&mut arr2, 26_000);
-        let n_short = arr2.iter().filter(|m| m["content"].as_str().unwrap().len() < 500).count();
-        assert_eq!(n_short, 1);
+        assert_eq!(frozen.iter().map(|f| f.0).collect::<Vec<_>>(), vec![1, 2, 3]);
+        // shortened ones are not shortened again
+        assert!(super::trim_old_results(&mut arr, &aged, 20_000).is_empty());
+    }
+
+    #[test]
+    fn trimmed_results_stay_put_between_turns() {
+        let mut a = app();
+        a.cfg.memory = "off".into();
+        a.cfg.pc_info = false;
+        let i = a.chat_model;
+        a.models[i].tools = false;
+        a.ctx_size = Some(8_000); // budget 20_000 characters
+        a.msgs.push(Msg::new(Role::User, "hi"));
+        let mut prev: Option<serde_json::Value> = None;
+        // over budget from turn 4 (5 results): the first freeze is one
+        // break, then every later request must keep the earlier ones
+        for turn in 0..8 {
+            if turn > 0 {
+                a.msgs.push(Msg::new(Role::Assistant, "ok"));
+            }
+            let mut t = Msg::new(Role::Tool, format!("{turn}:{}", "x".repeat(5000)));
+            t.tool_id = Some(format!("c{turn}"));
+            a.msgs.push(t);
+            // what start_stream does: build, then freeze what was shortened
+            let (body, _, freeze) = a.build_request();
+            for (mi, short) in freeze {
+                a.msgs[mi].short = Some(short);
+            }
+            if let (Some(p), true) = (&prev, turn > 4) {
+                let (old, new) = (p["messages"].as_array().unwrap(), body["messages"].as_array().unwrap());
+                // only the results that just aged out may change: nothing
+                // before the 3rd newest tool result of the last request
+                let newest3 = old.iter().enumerate().filter(|(_, m)| m["role"] == "tool").map(|(i, _)| i).rev().nth(2).unwrap();
+                let same = old.iter().zip(new.iter()).take_while(|(x, y)| x == y).count();
+                assert!(same >= newest3, "turn {turn}: prefix broke at {same}, newest 3 start at {newest3}");
+            }
+            prev = Some(body);
+        }
+        // the first results were shortened, and stay shortened
+        let body = prev.unwrap();
+        assert!(body["messages"][1]["content"].as_str().unwrap().contains("shortened to save context"));
     }
 
 }
