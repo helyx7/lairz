@@ -73,7 +73,7 @@ fn main() -> io::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     if let Some(cmd) = args.get(1) {
         match cmd.as_str() {
-            "update" => return cmd_update(false),
+            "update" => return report_update(cmd_update(false)),
             "-v" | "--version" | "version" => {
                 println!("lairz {}", version());
                 return Ok(());
@@ -156,7 +156,7 @@ fn main() -> io::Result<()> {
     res?;
     if app.do_update {
         // accepted in the update popup: rebuild, then restart into the new binary
-        cmd_update(true)?; // the start-up check already fetched origin
+        report_update(cmd_update(true))?; // the start-up check already fetched origin
         let bin = install_dest();
         use std::os::unix::process::CommandExt;
         let err = std::process::Command::new(&bin).exec();
@@ -225,6 +225,81 @@ fn stuck_message(new: &str, old: &str) -> String {
     )
 }
 
+/// What `lairz update` does with the local branch against origin/main.
+#[derive(Debug, PartialEq)]
+enum Sync {
+    /// local already contains origin/main; local commits kept
+    UpToDate,
+    /// local was behind: fast-forwarded
+    FastForward,
+    /// local commits replayed on top of origin/main
+    Replay,
+    /// diverged, but local changes are not committed: nothing changed
+    DirtyStop,
+    /// diverged and the replay conflicts: aborted, nothing changed
+    ConflictStop,
+}
+
+/// Pick the outcome from the checks. A check that was not run counts as false.
+fn sync_outcome(is_ancestor: bool, ff_ok: bool, clean: bool, rebase_ok: bool) -> Sync {
+    if is_ancestor {
+        Sync::UpToDate
+    } else if ff_ok {
+        Sync::FastForward
+    } else if !clean {
+        Sync::DirtyStop
+    } else if rebase_ok {
+        Sync::Replay
+    } else {
+        Sync::ConflictStop
+    }
+}
+
+/// Bring the local branch onto origin/main without losing local commits.
+/// Shared by both `lairz update` paths. Git's own diverging hint is silenced
+/// and its output is captured, so the user only sees the plain message.
+fn sync_with_origin(repo: &std::path::Path) -> io::Result<()> {
+    use std::process::{Command, Output};
+    let r = repo.to_str().unwrap();
+    let run = |args: &[&str]| -> io::Result<Output> { Command::new("git").args(["-C", r]).args(args).output() };
+    let is_ancestor = run(&["merge-base", "--is-ancestor", "origin/main", "HEAD"])?.status.success();
+    let ff_ok = !is_ancestor
+        && run(&["-c", "advice.diverging=false", "merge", "--ff-only", "-q", "origin/main"])?.status.success();
+    let clean = !is_ancestor && !ff_ok && run(&["status", "--porcelain"])?.stdout.is_empty();
+    let rebase_ok =
+        clean && run(&["-c", "advice.diverging=false", "rebase", "-q", "origin/main"])?.status.success();
+    match sync_outcome(is_ancestor, ff_ok, clean, rebase_ok) {
+        Sync::UpToDate => println!("\x1b[2m▶ already up to date with origin/main (local commits kept)\x1b[0m"),
+        Sync::FastForward => println!("\x1b[2m▶ git merge\x1b[0m"),
+        Sync::Replay => println!("\x1b[1;33mlocal commits replayed on top of origin/main (not pushed)\x1b[0m"),
+        Sync::DirtyStop => {
+            return Err(io::Error::other(format!(
+                "update stopped: local changes not committed and your branch differs from origin/main. \
+                 Nothing was changed. Commit or stash in {}, then run `lairz update` again.",
+                repo.display()
+            )));
+        }
+        Sync::ConflictStop => {
+            let _ = run(&["rebase", "--abort"]);
+            return Err(io::Error::other(format!(
+                "update stopped: your local commits conflict with origin/main. Nothing was changed. \
+                 Fix in {} (git rebase origin/main) then run `lairz update` again.",
+                repo.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Print an update error in red and exit 1, instead of Rust's `Error: Custom { .. }`.
+fn report_update(r: io::Result<()>) -> io::Result<()> {
+    if let Err(e) = &r {
+        eprintln!("\x1b[1;31m{e}\x1b[0m");
+        std::process::exit(1);
+    }
+    r
+}
+
 /// `lairz update`: pull latest source, rebuild release, reinstall the binary.
 /// `fetched`: origin was just fetched (update popup), so only fast-forward
 /// to it — no second trip to GitHub.
@@ -254,12 +329,9 @@ fn cmd_update(fetched: bool) -> io::Result<()> {
     };
 
     if fetched {
-        step(
-            "git merge (already fetched)",
-            Command::new("git").args(["-C", repo.to_str().unwrap(), "merge", "--ff-only", "-q", "origin/main"]),
-        )?;
+        sync_with_origin(&repo)?;
     } else {
-        // fetch + fast-forward to origin/main, not `git pull`: with
+        // fetch + sync to origin/main, not `git pull`: with
         // pull.rebase=true and a second fetch running at the same time
         // (FETCH_HEAD with several branches) pull fails with
         // "Cannot rebase onto multiple branches"
@@ -267,10 +339,7 @@ fn cmd_update(fetched: bool) -> io::Result<()> {
             "git fetch",
             Command::new("git").args(["-C", repo.to_str().unwrap(), "fetch", "--quiet", "origin", "main"]),
         )?;
-        step(
-            "git merge",
-            Command::new("git").args(["-C", repo.to_str().unwrap(), "merge", "--ff-only", "-q", "origin/main"]),
-        )?;
+        sync_with_origin(&repo)?;
     }
     let built = build_release(&repo.join("Cargo.toml"), |args| {
         let locked = if args.iter().any(|a| a.to_str() == Some("--locked")) { " --locked" } else { "" };
@@ -1180,6 +1249,21 @@ mod tests {
         assert!(m.contains("installed binary is still v0.1.0"), "{m}");
         assert!(m.contains("lairz update"), "{m}");
         assert!(m.contains("./install.sh"), "{m}");
+    }
+
+    #[test]
+    fn sync_picks_the_safe_action_for_each_state() {
+        use super::{sync_outcome, Sync};
+        // local already has origin/main (also when equal): keep local commits
+        assert_eq!(sync_outcome(true, false, false, false), Sync::UpToDate);
+        // local behind: fast-forward
+        assert_eq!(sync_outcome(false, true, true, false), Sync::FastForward);
+        // diverged with a dirty tree: never rebase
+        assert_eq!(sync_outcome(false, false, false, false), Sync::DirtyStop);
+        // diverged, clean, replay works
+        assert_eq!(sync_outcome(false, false, true, true), Sync::Replay);
+        // diverged, clean, replay conflicts
+        assert_eq!(sync_outcome(false, false, true, false), Sync::ConflictStop);
     }
 
     #[test]
