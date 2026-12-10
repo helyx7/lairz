@@ -1186,7 +1186,7 @@ mod tests {
         super::schemas_for(a).as_array().unwrap().iter().map(|t| t["function"]["name"].as_str().unwrap().to_string()).collect()
     }
 
-    const SKILL_LINE: &str = "You can load a skill with the `skill` tool and ask the user a multiple-choice question with `ask_user`.";
+    const SKILL_LINE: &str = "if a skill is even partly relevant, load it with `skill` first";
 
     fn system_of(a: &App) -> (usize, String) {
         let body: Value = serde_json::from_str(&a.request_body()).unwrap();
@@ -1210,6 +1210,7 @@ mod tests {
         let (n, sys) = system_of(&a);
         assert_eq!(n, 1, "one system message");
         assert!(sys.contains(SKILL_LINE), "{sys}");
+        assert!(sys.contains("Skills: grill."), "the auto skills are named: {sys}");
 
         a.models[0].tools = false;
         assert!(!system_of(&a).1.contains(SKILL_LINE), "a model without tools is not told about them");

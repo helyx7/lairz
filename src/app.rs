@@ -500,7 +500,12 @@ pub fn add_reasoning(body: &mut serde_json::Value, c: &Config) {
 }
 
 /// Told to the model when the `skill` tool is offered.
-const SKILL_NOTE: &str = "You can load a skill with the `skill` tool and ask the user a multiple-choice question with `ask_user`.";
+/// Small models seldom load a skill that is only "available": the rule is
+/// firm and names the skills (their descriptions are in the `skill` tool).
+/// Idea from Hermes Agent's skills prompt (Nous Research, MIT).
+const SKILL_NOTE: &str = "Skills hold the user's instructions for kinds of tasks. Before you start a task, \
+check the `skill` tool's list: if a skill is even partly relevant, load it with `skill` first and follow it. \
+You can also ask the user a multiple-choice question with `ask_user`. Skills:";
 
 /// System note sent with every request made in plan mode.
 pub const PLAN_NOTE: &str = "You are in PLAN mode. Think the request through, then answer with a clear, \
@@ -1053,8 +1058,10 @@ impl App {
         }
         let tools = self.models[self.chat_model].tools.then(|| self.tool_schemas());
         // `skill` is offered only with an auto skill; the line goes with it
-        if tools.as_ref().and_then(|t| t.as_array()).is_some_and(|a| a.iter().any(|t| t["function"]["name"] == "skill")) {
-            sys.push(SKILL_NOTE.to_string());
+        let skill_tool = tools.as_ref().and_then(|t| t.as_array()).and_then(|a| a.iter().find(|t| t["function"]["name"] == "skill"));
+        if let Some(t) = skill_tool {
+            let names: Vec<&str> = t["function"]["parameters"]["properties"]["name"]["enum"].as_array().map(|e| e.iter().filter_map(serde_json::Value::as_str).collect()).unwrap_or_default();
+            sys.push(format!("{SKILL_NOTE} {}.", names.join(", ")));
         }
         if self.mode == ChatMode::Plan {
             sys.push(PLAN_NOTE.to_string());

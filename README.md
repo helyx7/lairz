@@ -651,3 +651,7 @@ src/
 examples/      models.toml, llama-server.service, com.lairz.llama-server.plist
 install.sh     installer              flake.nix  Nix package
 ```
+
+## Credits
+
+Inspired by [Hermes Agent](https://github.com/NousResearch/hermes-agent) (Nous Research, MIT): forgiving edits, argument repair, the step budget and the skill rule follow its ideas, written anew for LairZ. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
