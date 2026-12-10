@@ -1129,6 +1129,11 @@ impl App {
         }
         if let Some(tools) = tools {
             body["tools"] = tools;
+            // step budget spent: the same tool list (the prompt cache holds)
+            // but the model may not call one
+            if self.convo.wrap_up {
+                body["tool_choice"] = "none".into();
+            }
         }
         (body, n_chars)
     }

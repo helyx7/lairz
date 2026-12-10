@@ -424,6 +424,7 @@ Settings in `~/.config/lairz/config.toml`:
 - `mode = "plan"` — the mode LairZ starts with.
 - `shell = "..."` — the shell for the `shell` tool (empty = your `$SHELL`).
 - `always_ask = ["..."]` — tool names that always ask, even in full mode.
+- `max_steps = 30` — tool rounds per task; when reached, the model gets one last request with tools off to sum up what it did and what is left (`0` = no limit).
 
 Per model, `tools = false` in `models.toml` turns tools off for that model (use it for models that handle tool calls badly).
 
