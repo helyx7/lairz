@@ -75,7 +75,7 @@ Rust + ratatui TUI to chat with local llama.cpp models, start/stop their systemd
 ## Gotchas
 - OS split: Linux code is `#[cfg(not(target_os = "macos"))]`, the macOS twin of each function sits next to it with `#[cfg(target_os = "macos")]` (stats.rs, sampler.rs, loader.rs, sysinfo.rs, paths.rs, server.rs). Parsers in macos.rs/launchd.rs build everywhere, so Linux `cargo test` covers them.
 - macOS keeps `~/.config/lairz` + `~/.local/share/lairz` (not ~/Library). Unified memory: VRAM = 0 per process, `vram_free()` = 0.
-- Source folder is still `~/tools/zoko57`; repo is `helyx7/lairz` (private), push via `git@github-helyx7:...`.
+- Source folder is still `~/tools/zoko57`; repo is `helyx7/lairz` (public).
 - Qwen template errors (500) on 2+ system messages: always send ONE joined system message.
 - Tests: use a scratch `XDG_CONFIG_HOME` + `XDG_DATA_HOME`, or real memory/usage gets test data.
 - tmux tests: `tmux -L ztest`; sleep 1 after `kill-server`. Unset `VISUAL` for editor tests.

@@ -13,7 +13,7 @@
   <img alt="rust" src="https://img.shields.io/badge/rust-%E2%89%A51.88-ee2c2c?logo=rust&logoColor=white">
   <img alt="tui" src="https://img.shields.io/badge/TUI-ratatui-8c1818">
   <img alt="platform" src="https://img.shields.io/badge/linux-CachyOS%20%C2%B7%20Arch%20%C2%B7%20Fedora%20%C2%B7%20Debian%20%C2%B7%20NixOS-111111?logo=linux&logoColor=white">
-  <img alt="private" src="https://img.shields.io/badge/private-%E2%97%8F-111111">
+  <img alt="public" src="https://img.shields.io/badge/public-%E2%97%8F-111111">
 </p>
 
 <p align="center"><b>Your own local-AI lair.</b><br>
@@ -60,7 +60,7 @@ What a fresh install looks like (default LAIRZ profile, Blood theme, skull; the 
 
 ## Which install should I pick?
 
-The repo is **private**. Every install below needs a GitHub account with access to `helyx7/lairz`, and an SSH key added to that account (or the `gh` tool, see [Getting the source](#getting-the-source)).
+The repo is **public**. Clone it without an account; the install commands below work as they are. Pick the row that matches your system.
 
 | your system | pick | update with | tested in CI |
 |-------------|------|-------------|--------------|
@@ -102,21 +102,17 @@ That's it. Everything else is optional.
 
 ### Getting the source
 
-The repo is private, so cloning needs GitHub access. Two ways:
-
-- **SSH key** (what the commands below use): add your SSH key to your GitHub account, then test it with `ssh -T git@github.com`.
-- **gh tool**: `gh auth login`, then `gh auth setup-git`, then `gh repo clone helyx7/lairz ~/tools/lairz`. After that, run `~/tools/lairz/install.sh`.
+The repo is public, so no account is needed. Clone over HTTPS, or use `gh repo clone helyx7/lairz ~/tools/lairz` if you have the `gh` tool.
 
 Keep the checkout in **`~/tools/lairz`**. `lairz update` looks for it there. It also finds the folder you built from, as long as you don't move or delete it. Anywhere else: set `LAIRZ_SRC=/path/to/checkout`.
 
-If clone fails with `Permission denied (publickey)` or `Repository not found`, your account has no access or your SSH key is not set up.
 
 ### Arch / CachyOS
 
 Also Manjaro, EndeavourOS, Garuda. Prerequisites: `git` (`sudo pacman -S git`).
 
 ```sh
-git clone git@github.com:helyx7/lairz.git ~/tools/lairz && ~/tools/lairz/install.sh
+git clone https://github.com/helyx7/lairz.git ~/tools/lairz && ~/tools/lairz/install.sh
 ```
 
 It runs `pacman -S --needed rust git base-devel` if something is missing.
@@ -126,7 +122,7 @@ It runs `pacman -S --needed rust git base-devel` if something is missing.
 Also Mint, Pop!_OS, elementary, Zorin, Kali. Prerequisites: `git` (`sudo apt install git`).
 
 ```sh
-git clone git@github.com:helyx7/lairz.git ~/tools/lairz && ~/tools/lairz/install.sh
+git clone https://github.com/helyx7/lairz.git ~/tools/lairz && ~/tools/lairz/install.sh
 ```
 
 It installs `git build-essential curl ca-certificates`, then Rust for your user with **rustup** (the distro Rust is too old). Rust goes into `~/.cargo`. Open a new terminal afterwards, so `cargo` is in your PATH for `lairz update`.
@@ -136,7 +132,7 @@ It installs `git build-essential curl ca-certificates`, then Rust for your user 
 Also RHEL, CentOS, Rocky, Alma, Nobara. Prerequisites: `git` (`sudo dnf install git`).
 
 ```sh
-git clone git@github.com:helyx7/lairz.git ~/tools/lairz && ~/tools/lairz/install.sh
+git clone https://github.com/helyx7/lairz.git ~/tools/lairz && ~/tools/lairz/install.sh
 ```
 
 It runs `dnf install rust cargo git gcc`. If that Rust is older than 1.88, it adds rustup on top.
@@ -146,7 +142,7 @@ It runs `dnf install rust cargo git gcc`. If that Rust is older than 1.88, it ad
 Tumbleweed, Leap, SLES. Prerequisites: `git` (`sudo zypper install git`).
 
 ```sh
-git clone git@github.com:helyx7/lairz.git ~/tools/lairz && ~/tools/lairz/install.sh
+git clone https://github.com/helyx7/lairz.git ~/tools/lairz && ~/tools/lairz/install.sh
 ```
 
 It runs `zypper install rust cargo git gcc`. If that Rust is older than 1.88 (likely on Leap), it adds rustup on top.
@@ -182,10 +178,10 @@ Prerequisites:
 
 1. **Xcode Command Line Tools** (gives `git` and a C compiler): `xcode-select --install`. Wait until it finishes.
 2. **Homebrew** (optional, but the easy way to get llama.cpp): see <https://brew.sh>.
-3. Access to the private repo (see [Getting the source](#getting-the-source)).
+3. Clone the repo (see [Getting the source](#getting-the-source)).
 
 ```sh
-git clone git@github.com:helyx7/lairz.git ~/tools/lairz && ~/tools/lairz/install.sh
+git clone https://github.com/helyx7/lairz.git ~/tools/lairz && ~/tools/lairz/install.sh
 ```
 
 It installs Rust with rustup if needed, and runs `brew install llama.cpp` if Homebrew is there and `llama-server` is not. `~/.local/bin` is usually not in your PATH on a Mac. The installer then prints a line like this; run it once and open a new terminal:
@@ -534,7 +530,7 @@ History is kept forever, one file per month: `~/.local/share/lairz/usage/YYYY-MM
 | `lairz update`: `source checkout not found` | the checkout is not in `~/tools/lairz`: set `LAIRZ_SRC=/path/to/checkout` (Nix: use `nix profile upgrade lairz`) |
 | `lairz update`: `git merge failed` | you changed files in the checkout: `git -C ~/tools/lairz status`, keep or undo your changes, then try again |
 | `lairz update`: `cargo build --release failed` or `cargo` not found | open a new terminal (rustup adds `~/.cargo/bin` to PATH), or run `. ~/.cargo/env` first |
-| clone fails: `Permission denied (publickey)` | the repo is private: add your SSH key to a GitHub account with access ([Getting the source](#getting-the-source)) |
+| clone fails | check your network, then retry the HTTPS clone from [Getting the source](#getting-the-source) |
 | `this model can't see pictures` | add the model's `mmproj = "…"` vision file to its `models.toml` entry |
 | `models.toml error` in profiles | the file has a typo; `m` to fix it (LairZ never overwrites it) |
 
@@ -562,7 +558,7 @@ Environment: `LAIRZ_SRC` (source checkout for `lairz update`), `LAIRZ_BIN` (wher
 
 ## Updating
 
-`lairz update` pulls, rebuilds and reinstalls. On start LairZ quietly checks the repo (with your own git/SSH access, so it works with the private repo) and offers an update popup when a newer version exists: `u` update now, `n` skip that version, `esc` later (`U` in the menu reopens it). Turn it off in settings → *update check*. Nix: `nix profile upgrade lairz`.
+`lairz update` pulls, rebuilds and reinstalls. On start LairZ quietly checks the repo (with your own git access) and offers an update popup when a newer version exists: `u` update now, `n` skip that version, `esc` later (`U` in the menu reopens it). Turn it off in settings → *update check*. Nix: `nix profile upgrade lairz`.
 
 | installed with | update command |
 |----------------|----------------|
